@@ -8,7 +8,7 @@ Multi-stage build; the final image = `alpine` + ffmpeg + a single binary, target
 
 ```dockerfile
 # ---- build ----
-FROM golang:1.26.11-alpine AS build
+FROM golang:1.26.12-alpine AS build
 ARG VERSION=dev
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -35,7 +35,7 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
 ENTRYPOINT ["onvif-proxy", "-config", "/config/config.yaml"]
 ```
 
-Multi-arch: `linux/amd64` + `linux/arm64` (Raspberry Pi / NAS), built with `docker buildx` + GitHub Actions and published to GHCR. The builder and CI use the patched Go 1.26.11 toolchain. The application runs as the fixed non-root user `10001:10001`. The health check tests the PID 1 process rather than `/healthz`, so it still works when the Web UI is disabled or protected by Basic auth. It is a liveness check, not a readiness check for every configured ONVIF/RTSP listener.
+Multi-arch: `linux/amd64` + `linux/arm64` (Raspberry Pi / NAS), built with `docker buildx` + GitHub Actions and published to GHCR. The builder and CI use the patched Go 1.26.12 toolchain. The application runs as the fixed non-root user `10001:10001`. The health check tests the PID 1 process rather than `/healthz`, so it still works when the Web UI is disabled or protected by Basic auth. It is a liveness check, not a readiness check for every configured ONVIF/RTSP listener.
 
 ### Environment variables
 

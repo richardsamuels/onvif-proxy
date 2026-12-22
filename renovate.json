@@ -1,0 +1,47 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "ignorePresets": [":semanticPrefixFixDepsChoreOthers"],
+  "forkProcessing": "enabled",
+  "dependencyDashboard": { "enabled": false },
+  "semanticCommits": "enabled",
+  "semanticCommitType": "chore",
+  "semanticCommitScope": "deps",
+  "timezone": "Etc/UTC",
+  "schedule": ["* 6-11 * * *"],
+  "separateMajorMinor": false,
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["* 6-11 * * 1"]
+  },
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "groupName": "security fixes",
+    "groupSlug": "security-fixes",
+    "schedule": ["at any time"]
+  },
+  "packageRules": [
+    {
+      "matchManagers": ["gomod"],
+      "groupName": "Go modules",
+      "groupSlug": "go-modules"
+    },
+    {
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["!lockFileMaintenance"],
+      "groupName": "web UI dependencies",
+      "groupSlug": "web-ui"
+    },
+    {
+      "matchManagers": ["dockerfile", "docker-compose"],
+      "pinDigests": true,
+      "groupName": "Docker images",
+      "groupSlug": "docker-images"
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "groupName": "GitHub Actions",
+      "groupSlug": "github-actions"
+    }
+  ]
+}

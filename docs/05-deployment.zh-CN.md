@@ -8,7 +8,7 @@
 
 ```dockerfile
 # ---- build ----
-FROM golang:1.26.11-alpine AS build
+FROM golang:1.26.12-alpine AS build
 ARG VERSION=dev
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -35,7 +35,7 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
 ENTRYPOINT ["onvif-proxy", "-config", "/config/config.yaml"]
 ```
 
-多架构:`linux/amd64` + `linux/arm64`(树莓派/NAS),用 `docker buildx` + GitHub Actions 发布到 GHCR。构建镜像和 CI 均使用已修复漏洞的 Go 1.26.11 工具链。应用以固定的非 root 用户 `10001:10001` 运行。健康检查探测 PID 1 进程而不是 `/healthz`,因此禁用 Web UI 或开启 Basic 认证时仍然有效。它只表示进程存活,不代表每个 ONVIF/RTSP 监听端口都已就绪。
+多架构:`linux/amd64` + `linux/arm64`(树莓派/NAS),用 `docker buildx` + GitHub Actions 发布到 GHCR。构建镜像和 CI 均使用已修复漏洞的 Go 1.26.12 工具链。应用以固定的非 root 用户 `10001:10001` 运行。健康检查探测 PID 1 进程而不是 `/healthz`,因此禁用 Web UI 或开启 Basic 认证时仍然有效。它只表示进程存活,不代表每个 ONVIF/RTSP 监听端口都已就绪。
 
 ### 环境变量
 

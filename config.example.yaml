@@ -11,6 +11,8 @@ server:
   # IP advertised in WS-Discovery XAddrs and stream URIs. Empty = auto-detect.
   advertise_ip: ""
   discovery: true
+  # List Protect controller IPv4 addresses to use camera names on adoption.
+  unifi_protect_ips: []  # Example: ["192.168.1.1"]
 
 web:
   enabled: true

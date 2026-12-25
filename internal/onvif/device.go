@@ -2,8 +2,10 @@ package onvif
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,7 +36,7 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 	case "GetServiceCapabilities":
 		write(w, deviceServiceCapabilities())
 	case "GetDeviceInformation":
-		write(w, s.deviceInformation())
+		write(w, s.deviceInformation(r.RemoteAddr))
 	case "GetScopes":
 		write(w, s.scopes())
 	case "GetNetworkInterfaces":
@@ -134,10 +136,25 @@ func deviceServiceCapabilities() string {
 		"</tds:Capabilities></tds:GetServiceCapabilitiesResponse>"
 }
 
-func (s *Server) deviceInformation() string {
+// Protect joins manufacturer and model into the adoption name. Match only
+// the TCP peer so forwarded headers cannot select another client's identity.
+func (s *Server) deviceIdentity(remoteAddr string) (manufacturer, model string) {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil || !slices.Contains(s.opts.UniFiProtectIPs, host) {
+		return s.manufacturer(), s.model()
+	}
+	name := strings.TrimSpace(s.dev.Name)
+	if first, rest, ok := strings.Cut(name, " "); ok {
+		return first, rest
+	}
+	return "", name
+}
+
+func (s *Server) deviceInformation(remoteAddr string) string {
+	manufacturer, model := s.deviceIdentity(remoteAddr)
 	return "<tds:GetDeviceInformationResponse>" +
-		"<tds:Manufacturer>" + soap.XMLEscape(s.manufacturer()) + "</tds:Manufacturer>" +
-		"<tds:Model>" + soap.XMLEscape(s.model()) + "</tds:Model>" +
+		"<tds:Manufacturer>" + soap.XMLEscape(manufacturer) + "</tds:Manufacturer>" +
+		"<tds:Model>" + soap.XMLEscape(model) + "</tds:Model>" +
 		"<tds:FirmwareVersion>" + soap.XMLEscape(s.firmware()) + "</tds:FirmwareVersion>" +
 		"<tds:SerialNumber>" + soap.XMLEscape(s.dev.Serial) + "</tds:SerialNumber>" +
 		"<tds:HardwareId>" + soap.XMLEscape(s.dev.UUID) + "</tds:HardwareId>" +

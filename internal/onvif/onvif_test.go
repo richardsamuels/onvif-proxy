@@ -324,3 +324,43 @@ func TestUnknownMediaMethodFault(t *testing.T) {
 		t.Errorf("missing ActionNotSupported:\n%s", rec.Body)
 	}
 }
+
+func TestProtectAdoptionBySourceIP(t *testing.T) {
+	s := testServer(t)
+	check := func(peer, manufacturer, model string) {
+		t.Helper()
+		body := soapEnv(wsseHeader("admin", "secret"), "<tds:GetDeviceInformation/>")
+		req := httptest.NewRequest(http.MethodPost, "/onvif/device_service", strings.NewReader(body))
+		req.RemoteAddr = peer
+		req.Header.Set("Content-Type", "application/soap+xml")
+		req.Header.Set("X-Forwarded-For", "192.0.2.1")
+		rec := httptest.NewRecorder()
+		s.mux.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("%s: %s", peer, rec.Body)
+		}
+		var env struct {
+			Identity struct {
+				Manufacturer, Model, FirmwareVersion, SerialNumber, HardwareId string
+			} `xml:"Body>GetDeviceInformationResponse"`
+		}
+		if err := xml.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatal(err)
+		}
+		id := env.Identity
+		if id.Manufacturer != manufacturer || id.Model != model || id.SerialNumber != s.dev.Serial || id.HardwareId != s.dev.UUID || id.FirmwareVersion != "9.9.9" {
+			t.Fatalf("%s: unexpected identity %+v", peer, id)
+		}
+	}
+	check("192.0.2.1:5000", "TestCorp", "TC-1000")
+	s.opts.UniFiProtectIPs = []string{"192.0.2.1", "192.0.2.2"}
+	check("192.0.2.1:5000", "Front", "Door")
+	check("192.0.2.10:5000", "TestCorp", "TC-1000")
+	check("unknown", "TestCorp", "TC-1000")
+	s.dev.Name = "A&B <Garage> Camera"
+	check("192.0.2.2:8888", "A&B", "<Garage> Camera")
+	s.dev.Name = "北门"
+	check("192.0.2.1:9999", "", "北门")
+	s.dev.Info.Manufacturer, s.dev.Info.Model = "", ""
+	check("192.0.2.3:5000", "ONVIF-Proxy", "Virtual-Camera")
+}

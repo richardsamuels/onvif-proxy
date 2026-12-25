@@ -384,3 +384,19 @@ func TestAlarmPollPasswordEnv(t *testing.T) {
 		t.Fatalf("no poll block: err=%v poll=%+v", err, cfg.Alarm.Poll)
 	}
 }
+
+func TestUniFiProtectIPs(t *testing.T) {
+	cfg, err := Parse([]byte("server:\n  unifi_protect_ips: [192.0.2.1, 192.0.2.2]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(cfg.Server.UniFiProtectIPs, ","); got != "192.0.2.1,192.0.2.2" {
+		t.Fatalf("unexpected addresses %q", got)
+	}
+	for _, addr := range []string{"", "controller.local", "192.0.2.1:443", "192.0.2.0/24", "::1", "192.0.2.256"} {
+		_, err := Parse([]byte("server:\n  unifi_protect_ips: [192.0.2.1, '" + addr + "']\n"))
+		if err == nil || !strings.Contains(err.Error(), "server.unifi_protect_ips[1]") {
+			t.Errorf("address %q: %v", addr, err)
+		}
+	}
+}

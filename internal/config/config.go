@@ -220,6 +220,12 @@ func (d *Device) ProxyPortFor(s *Stream) int {
 	return d.Ports.RTSP
 }
 
+// StreamURI is the public address clients can cache across changes to
+// repacketize. Only the proxy listener knows which media path is active.
+func (d *Device) StreamURI(host string, s *Stream) string {
+	return fmt.Sprintf("rtsp://%s:%d%s", host, d.ProxyPortFor(s), s.PathQuery())
+}
+
 // SnapshotStream returns the stream used for ffmpeg frame grabs.
 func (d *Device) SnapshotStream() *Stream {
 	if d.Snapshot.Stream != "" {
@@ -524,6 +530,7 @@ func (c *Config) Validate() error {
 			path, query string
 		}
 		sources := map[route]*Stream{}
+		configuredAuth := map[int]bool{}
 		for j, s := range d.Streams {
 			if s == nil {
 				add("%s streams[%d]: stream must not be null", id, j)
@@ -548,6 +555,10 @@ func (c *Config) Validate() error {
 				// RTSP readers select a route before authentication. Two upstream
 				// URLs on this route would silently replace one set of credentials.
 				key := route{d.ProxyPortFor(s), strings.TrimSuffix(u.Path, "/"), u.RawQuery}
+				if configured, ok := configuredAuth[key.port]; ok && configured != (u.User != nil) {
+					add("%s: streams sharing an RTSP port must all include credentials or all omit them when repacketize is enabled", sid)
+				}
+				configuredAuth[key.port] = u.User != nil
 				if other := sources[key]; other != nil && other.RTSP != s.RTSP {
 					add("%s: conflicting RTSP route with stream %q when repacketize is enabled", sid, other.Name)
 				}

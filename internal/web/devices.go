@@ -68,10 +68,9 @@ func (s *Server) deviceViews() []deviceView {
 		for _, st := range dev.Streams {
 			safeRTSP, hasCredentials := stripURLCredentials(st.RTSP)
 			streams = append(streams, streamView{
-				Name:         st.Name,
-				ProfileToken: st.ProfileToken(),
-				RTSPURI: fmt.Sprintf("rtsp://%s:%d%s",
-					advertiseIP, dev.ProxyPortFor(st), st.PathQuery()),
+				Name:           st.Name,
+				ProfileToken:   st.ProfileToken(),
+				RTSPURI:        dev.StreamURI(advertiseIP, st),
 				RTSP:           safeRTSP,
 				Codec:          st.CodecName(),
 				Width:          st.Width,

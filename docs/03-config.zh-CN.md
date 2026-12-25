@@ -129,7 +129,7 @@ devices:
 |------|:---:|------|
 | `name` | ✅ | 非空;进入 scope 时做 URL 编码 |
 | `uuid` / `mac` / `serial` | — | 空则生成后**写回文件**;uuid 须为合法 UUID,mac 须为 6 字节 MAC-48 地址 |
-| `repacketize` | `false` | 为该摄像头的所有流启用 FFmpeg 流复制。客户端须使用 RTSP/TCP。每个 RTP 包最大 1200 字节，无需转码。同一源的多个客户端共用一个 FFmpeg 进程。端口、路径和查询参数相同的流必须使用完全相同的源地址和凭证。Docker 镜像已包含 FFmpeg，单独部署时需确保 PATH 中有 `ffmpeg`。 |
+| `repacketize` | `false` | 为该摄像头的所有流启用 FFmpeg 流复制。客户端须使用 RTSP/TCP。每个 RTP 包最大 1200 字节，无需转码。同一端口的流必须全部配置凭证或全部省略。端口、路径和查询参数相同的流必须使用完全相同的源地址和凭证。Docker 镜像已包含 FFmpeg，单独部署时需确保 PATH 中有 `ffmpeg`。 |
 | `ports.soap` / `ports.rtsp` | ✅ | 1-65535;**全体设备 + web 端口两两不冲突**(校验失败拒绝加载/保存) |
 | `streams[]` | ✅ | 至少 1 条;每条 → 一个 ONVIF Profile。`name` 设备内唯一(小写字母数字/下划线,进入 token:`profile_<name>` / `vec_<name>`);第一条为主流 |
 | `streams[].rtsp` | ✅ | 必须为 `rtsp://` scheme;可含 userinfo;host、path 解析后用于代理目标与 StreamUri 路径 |
@@ -146,7 +146,7 @@ devices:
 `rtsp://user:pass@host:port/path?query` 拆为:
 
 - **代理目标**:`host:port`(TCP 透传的对端);
-- `GetStreamUri` 返回 `rtsp://<advertise>:<代理端口>/path?query`，不含用户名和密码。默认由摄像头验证客户端。启用 `repacketize` 后，代理只提供配置的流，按流地址验证客户端凭证。FFmpeg 用该地址拉流。
+- `GetStreamUri` 返回 `rtsp://<advertise>:<代理端口>/path?query`，不含用户名和密码。默认由摄像头验证客户端。切换 `repacketize` 不改变地址。启用后，若源地址不含凭证，摄像头验证客户端，首个 H.264 视频包为该连接启动独立的 FFmpeg 进程，其余轨道直接透传。若源地址含凭证，代理验证客户端，同一源共用一个 FFmpeg 进程。
 - **多流的代理端口分配**:与主流同 `host:port` 的流共用 `ports.rtsp`;同一非主上游的多条流显式复用一个 `proxy_port`(每个独立上游一个监听端口)。同一端口不得分配给两个上游,校验器还会检查 soap/rtsp/proxy/web 端口的全局冲突。
 
 YAML 只允许一个文档。设备或流中的 `null` 项、未知字段、额外的 `---` 文档及尾随 YAML 内容都会被拒绝。

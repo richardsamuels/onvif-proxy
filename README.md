@@ -123,13 +123,15 @@ There are **two independent credential layers** — a frequent point of confusio
 
 | Layer | Where it lives | Verified by | Purpose |
 |-------|----------------|-------------|---------|
-| RTSP credentials | `user:pass@` inside `streams[].rtsp` | camera in passthrough mode, proxy and camera in FFmpeg mode | pulling the stream |
+| RTSP credentials | `user:pass@` inside `streams[].rtsp` | camera, or proxy and camera for configured FFmpeg logins | pulling the stream |
 | ONVIF credentials | `devices[].auth` (optional) | **onvif-proxy** (WSSE + HTTP Basic) | protecting SOAP and the snapshot HTTP endpoint |
 
 Key behavior:
 
 - `GetStreamUri` omits the username and password. In passthrough mode, the camera authenticates the client directly.
-- With `repacketize` enabled, the proxy checks client credentials against the configured stream URL. FFmpeg uses that URL to connect to the camera.
+- Leave credentials out of the source URL when Protect supplies them. The proxy forwards the camera’s authentication challenge and the reader’s response. With `repacketize` enabled, FFmpeg receives H.264 video from that authenticated connection over loopback.
+- If the source URL includes credentials, FFmpeg uses them to pull the stream and the proxy checks each reader against them.
+- Toggling `repacketize` preserves the public RTSP URI. Readers can reconnect with their cached address.
 - When `devices[].auth` is configured, SOAP uses WSSE and the snapshot URL uses the same pair through HTTP Basic. Basic auth does not encrypt transport, so use a trusted LAN or TLS termination.
 - Omitting `devices[].auth` means the ONVIF and snapshot endpoints accept any client (recommended only for trusted LANs).
 

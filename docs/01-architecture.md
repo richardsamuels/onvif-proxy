@@ -59,7 +59,7 @@
 | **WS-Discovery** | A single UDP listener answers on behalf of all virtual devices; implements Hello/Bye/Probe→ProbeMatches |
 | **Event Service** | Per-device ONVIF PullPoint events (`/onvif/event_service`); holds the device's motion state and per-subscription queues |
 | **Alarm Receiver** | Optional HTTP listener (`alarm.port`) for TVT/ENS `SendAlarmStatus` pushes, or a poller of the device's `GetAlarmStatus` (`alarm.poll`); maps `motionAlarm id=N` to `devices[N-1]` and drives its Event Service — see docs/08-alarm-server.md |
-| **RTSP proxy** | By default, `io.Copy` relays traffic in both directions. In FFmpeg mode, gortsplib handles client sessions and shares a local FFmpeg publisher across readers of each source. |
+| **RTSP proxy** | By default, `io.Copy` relays traffic in both directions. When viewers supply credentials, the camera authenticates each session and FFmpeg receives its H.264 packets over loopback. |
 | **Web Server** | REST API + embedded UI; native RTSP probing (OPTIONS/DESCRIBE + Digest auth); invokes ffmpeg to provide snapshots and MJPEG preview; ONVIF self-test; embeds the `/mcp` endpoint, exposing 12 MCP tools (device CRUD, RTSP probe, snapshot, ONVIF self-test, etc.) — see docs/07-mcp.md for details |
 
 ## 3. Key Data Flows
@@ -175,7 +175,7 @@ onvif-proxy/
 - Each Virtual Device's HTTP server and RTSP proxy run in their own goroutine; `Manager` uses a `context` tree for unified cancellation.
 - Hot reload semantics: **transactional stop-then-start**. Config mutations are serialized; the old generation stops, every candidate SOAP/RTSP port is synchronously pre-bound, and only a fully started candidate is atomically persisted. A bind/start/write failure restores the previous generation and leaves the old file intact. Device status reflects listener failures instead of reporting every configured device as running.
 - `server.advertise_ip`, Discovery metadata and the Discovery enable switch reload live. Web credentials reload live through request-time auth lookup; listener-affecting `web.enabled`/`web.port` changes are rejected with a restart-required error instead of pretending to apply.
-- Snapshot and preview jobs follow the HTTP request lifetime. An RTSP relay shares one FFmpeg process per active source and stops it when the source is idle or the listener shuts down.
+- Snapshot and preview jobs follow the HTTP request lifetime. Client-authenticated streams run FFmpeg per connection. Sources with configured credentials share FFmpeg until the last reader leaves.
 - Graceful shutdown: SIGTERM → WS-Discovery sends Bye → all listeners closed → in-flight requests awaited (5s timeout).
 
 ## 7. Non-Goals (explicitly out of scope)

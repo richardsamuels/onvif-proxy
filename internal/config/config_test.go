@@ -402,7 +402,11 @@ func TestRepacketizeRejectsAmbiguousRoutes(t *testing.T) {
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "conflicting RTSP route") || strings.Contains(err.Error(), "user:pass") {
 		t.Fatalf("expected a route conflict without credentials, got %v", err)
 	}
-	for _, raw := range []string{dev.Streams[0].RTSP, "rtsp://192.0.2.20/main?profile=sub"} {
+	second.RTSP = "rtsp://192.0.2.20/main?profile=sub"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "must all include credentials") {
+		t.Fatalf("mixed authentication unexpectedly accepted: %v", err)
+	}
+	for _, raw := range []string{dev.Streams[0].RTSP, "rtsp://user:pass@192.0.2.20/main?profile=sub"} {
 		second.RTSP = raw
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("shared source or distinct query: %v", err)

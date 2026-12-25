@@ -81,7 +81,7 @@ func (h *testCamera) OnDescribe(c *gortsplib.ServerHandlerOnDescribeCtx) (*base.
 	if !c.Conn.VerifyCredentials(c.Request, "viewer", "testpass") {
 		return &base.Response{StatusCode: base.StatusUnauthorized}, nil, liberrors.ErrServerAuth{}
 	}
-	if c.Path != "/video" || c.Query != "profile=1" {
+	if (c.Path != "/video" || c.Query != "profile=1") && c.Path != "/chID=12&streamType=main&linkType=tcp" {
 		return &base.Response{StatusCode: base.StatusNotFound}, nil, nil
 	}
 	return &base.Response{StatusCode: base.StatusOK}, h.stream, nil
@@ -98,7 +98,7 @@ func (h *testCamera) OnPlay(*gortsplib.ServerHandlerOnPlayCtx) (*base.Response, 
 }
 
 // Serve a synthetic keyframe in RTP packets larger than the relay's target.
-func startCamera(t *testing.T) (*testCamera, string, []byte) {
+func startCamera(t *testing.T, method auth.Method) (*testCamera, string, []byte) {
 	t.Helper()
 	raw, err := exec.CommandContext(t.Context(), "ffmpeg", "-loglevel", "error",
 		"-f", "lavfi", "-i", "testsrc2=size=320x240:rate=10", "-frames:v", "1",
@@ -129,7 +129,7 @@ func startCamera(t *testing.T) (*testCamera, string, []byte) {
 	camera := &testCamera{}
 	upstream := &gortsplib.Server{
 		Handler: camera, RTSPAddress: "127.0.0.1:0",
-		AuthMethods: []auth.Method{auth.MethodDigestMD5},
+		AuthMethods: []auth.Method{method},
 	}
 	camera.stream = &gortsplib.ServerStream{Server: upstream, Desc: &description.Session{Medias: []*description.Media{media}}}
 	if err := upstream.Start(); err != nil {
@@ -180,7 +180,7 @@ func TestFFmpegStreamCopy(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("requires ffmpeg")
 	}
-	camera, upstream, idr := startCamera(t)
+	camera, upstream, idr := startCamera(t, auth.MethodDigestMD5)
 	const path = "/video?profile=1"
 	addr := startRelay(t, viewerURL(upstream+path))
 	client, desc := describe(t, viewerURL(addr+path), base.StatusOK)
@@ -194,6 +194,11 @@ func TestFFmpegStreamCopy(t *testing.T) {
 
 func checkStreamCopy(t *testing.T, camera *testCamera, client *gortsplib.Client, desc *description.Session, idr []byte) {
 	t.Helper()
+	checkPlayback(t, camera, client, desc, idr, true)
+}
+
+func checkPlayback(t *testing.T, camera *testCamera, client *gortsplib.Client, desc *description.Session, idr []byte, remux bool) {
+	t.Helper()
 	if err := client.SetupAll(desc.BaseURL, desc.Medias); err != nil {
 		t.Fatal(err)
 	}
@@ -201,9 +206,13 @@ func checkStreamCopy(t *testing.T, camera *testCamera, client *gortsplib.Client,
 	if err != nil {
 		t.Fatal(err)
 	}
+	var oversized atomic.Bool
 	got := make(chan struct{}, 1)
 	client.OnPacketRTPAny(func(_ *description.Media, _ format.Format, p *rtp.Packet) {
 		if p.MarshalSize() > 1200 {
+			oversized.Store(true)
+		}
+		if remux && p.MarshalSize() > 1200 {
 			t.Errorf("FFmpeg sent %d-byte RTP packet", p.MarshalSize())
 		}
 		nalus, _ := decoder.Decode(p)
@@ -221,6 +230,9 @@ func checkStreamCopy(t *testing.T, camera *testCamera, client *gortsplib.Client,
 	}
 	select {
 	case <-got:
+		if !remux && !oversized.Load() {
+			t.Fatal("passthrough changed the camera packet sizes")
+		}
 	case <-time.After(4 * time.Second):
 		t.Fatal("missing original IDR")
 	}

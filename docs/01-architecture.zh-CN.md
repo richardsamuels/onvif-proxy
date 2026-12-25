@@ -56,7 +56,7 @@
 | **WS-Discovery** | 单个 UDP 监听器代答所有虚拟设备;实现 Hello/Bye/Probe→ProbeMatches |
 | **Event Service** | 每设备的 ONVIF PullPoint 事件(`/onvif/event_service`);持有该设备的移动侦测状态与各订阅的消息队列 |
 | **报警接收器** | 可选 HTTP 监听(`alarm.port`),接收 TVT/ENS `SendAlarmStatus` 推送,或轮询设备的 `GetAlarmStatus`(`alarm.poll`);把 `motionAlarm id=N` 映射到 `devices[N-1]` 并驱动其 Event Service,见 docs/08-alarm-server.zh-CN.md |
-| **RTSP 代理** | 默认使用 `io.Copy` 双向透传。启用重新分包时，gortsplib 处理客户端会话，同一源的读者共用本地 FFmpeg 发布端。 |
+| **RTSP 代理** | 默认使用 `io.Copy` 双向透传。客户端提供凭证时，摄像头验证每个会话，FFmpeg 通过回环接收 H.264 数据包。 |
 | **Web Server** | REST API + 内嵌 UI;RTSP 原生探测(OPTIONS/DESCRIBE + Digest 认证);调用 ffmpeg 提供快照与 MJPEG 预览;ONVIF 自检;内嵌 `/mcp` 端点,暴露 12 个 MCP 工具(设备增删改查、RTSP 探测、快照、ONVIF 自检等),详见 docs/07-mcp.zh-CN.md |
 
 ## 3. 关键数据流
@@ -172,7 +172,7 @@ onvif-proxy/
 - 每个 Virtual Device 的 HTTP server、RTSP 代理各自独立 goroutine;`Manager` 用 `context` 树统一取消。
 - 热重载语义:**事务式 stop-then-start**。配置写操作串行执行;先停旧实例,同步预绑定候选配置的全部 SOAP/RTSP 端口,只有完整启动成功的候选实例才会原子落盘。绑定、启动或写文件失败会恢复上一代实例并保持旧文件不变。设备状态来自真实 listener 状态,不再把所有已配置设备一律显示为运行中。
 - `server.advertise_ip`、Discovery 元数据和 Discovery 开关支持实时重载;Web 认证中间件逐请求读取生效配置,因此账号密码可实时轮换。会改变 listener 的 `web.enabled`/`web.port` 则明确返回“需重启”,不会假装已经生效。
-- 快照和预览进程跟随 HTTP 请求。重新分包时，每个活跃源共用一个 FFmpeg 进程，源空闲或监听器关闭时终止进程。
+- 快照和预览进程跟随 HTTP 请求。重新分包时，客户端提供凭证的连接各自启动 FFmpeg，配置了凭证的源共用进程，源空闲或监听器关闭时终止进程。
 - 优雅退出:SIGTERM → WS-Discovery 发 Bye → 关闭全部 listener → 等待在途请求(超时 5s)。
 
 ## 7. 非目标(明确不做)

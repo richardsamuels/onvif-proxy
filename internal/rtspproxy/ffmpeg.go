@@ -40,16 +40,31 @@ func ServeFFmpeg(ctx context.Context, ln net.Listener, sources []string) error {
 		sources: make(map[route]*url.URL),
 		active:  make(map[*url.URL]*remux),
 	}
+	var target string
+	var configured bool
 	for _, raw := range sources {
 		u, err := url.Parse(raw)
 		if err != nil || u.Scheme != "rtsp" || u.Hostname() == "" {
 			return errors.New("invalid RTSP source")
 		}
+		port := u.Port()
+		if port == "" {
+			port = "554"
+		}
+		addr := net.JoinHostPort(u.Hostname(), port)
+		if target != "" && (addr != target || configured != (u.User != nil)) {
+			return errors.New("RTSP listener requires one camera and a consistent authentication mode")
+		}
+		target, configured = addr, u.User != nil
 		key := streamRoute(u.Path, u.RawQuery)
 		if other := h.sources[key]; other != nil && other.String() != u.String() {
 			return errors.New("ambiguous RTSP source path and query")
 		}
 		h.sources[key] = u
+	}
+	// With no stored login, the camera must challenge the reader directly.
+	if target != "" && !configured {
+		return serve(ctx, ln, target, h)
 	}
 	h.server = &gortsplib.Server{
 		RTSPAddress: ln.Addr().String(),
@@ -169,6 +184,7 @@ func (h *readerServer) OnConnClose(c *gortsplib.ServerHandlerOnConnCloseCtx) {
 
 // Each remux owns one FFmpeg process and accepts one publisher.
 type remux struct {
+	forward     func(*rtp.Packet)
 	server      *gortsplib.Server
 	cancel      context.CancelFunc
 	readers     map[*gortsplib.ServerConn]bool
@@ -236,6 +252,10 @@ func (m *remux) OnAnnounce(c *gortsplib.ServerHandlerOnAnnounceCtx) (*base.Respo
 	if c.Path != m.token || m.publisher != nil {
 		return &base.Response{StatusCode: base.StatusForbidden}, nil
 	}
+	if m.forward != nil {
+		m.publisher = c.Session
+		return &base.Response{StatusCode: base.StatusOK}, nil
+	}
 	stream := &gortsplib.ServerStream{Server: m.server, Desc: c.Description}
 	if err := stream.Initialize(); err != nil {
 		return &base.Response{StatusCode: base.StatusInternalServerError}, err
@@ -260,7 +280,11 @@ func (m *remux) OnRecord(c *gortsplib.ServerHandlerOnRecordCtx) (*base.Response,
 	}
 	m.recording = true
 	c.Session.OnPacketRTPAny(func(media *description.Media, _ format.Format, packet *rtp.Packet) {
-		_ = m.stream.WritePacketRTP(media, packet)
+		if m.forward != nil {
+			m.forward(packet)
+		} else {
+			_ = m.stream.WritePacketRTP(media, packet)
+		}
 	})
 	close(m.ready)
 	return &base.Response{StatusCode: base.StatusOK}, nil

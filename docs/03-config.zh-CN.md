@@ -131,14 +131,14 @@ devices:
 |------|:---:|------|
 | `name` | ✅ | 非空;进入 scope 时做 URL 编码 |
 | `uuid` / `mac` / `serial` | — | 空则生成后**写回文件**;uuid 须为合法 UUID,mac 须为 6 字节 MAC-48 地址 |
-| `repacketize` | `false` | 对该摄像头所有 RTSP/TCP 流中的 H.264 大包重新分包，无需转码。仅适用于载荷类型唯一且声明 `packetization-mode=1` 的流。每个 RTP 包最大 1200 字节（含 RTP 头）。UDP、音频、其他编码及 RTCP 保持不变。 |
+| `repacketize` | `false` | 为该摄像头的所有流启用 FFmpeg 流复制。客户端须使用 RTSP/TCP。每个 RTP 包最大 1200 字节，无需转码。同一源的多个客户端共用一个 FFmpeg 进程。Docker 镜像已包含 FFmpeg，单独部署时需确保 PATH 中有 `ffmpeg`。 |
 | `ports.soap` / `ports.rtsp` | ✅ | 1-65535;**全体设备 + web 端口两两不冲突**(校验失败拒绝加载/保存) |
 | `streams[]` | ✅ | 至少 1 条;每条 → 一个 ONVIF Profile。`name` 设备内唯一(小写字母数字/下划线,进入 token:`profile_<name>` / `vec_<name>`);第一条为主流 |
 | `streams[].rtsp` | ✅ | 必须为 `rtsp://` scheme;可含 userinfo;host、path 解析后用于代理目标与 StreamUri 路径 |
 | `streams[].codec` | — | `h264`(默认)、`jpeg`(含 MJPEG 源)或 `mpeg4`;决定 ONVIF `Encoding`、编码专属配置节点、Options 和保证实例计数。Profile S 没有 H.265 编码,因此拒绝 H.265/HEVC |
 | `streams[].width/height/framerate/bitrate` | ✅ | 正整数;仅用于 ONVIF 能力通告,不影响真实流 |
 | `streams[].proxy_port` | — | 该流上游 host:port 与主流不同时**必填**;同一非主上游的所有流必须复用相同值,同一端口不得指向不同上游。与主流同上游时省略,共用 `ports.rtsp` |
-| `auth` | — | 提供则 username/password 均非空。**与 RTSP 凭证是独立的两层**:auth 通过 WSSE 保护 SOAP、通过 Basic 认证保护 HTTP 快照端点,RTSP 认证仍由客户端与真实摄像头端到端完成。省略 = 全放行(推荐);要配则建议与摄像头 RTSP 账密一致(Unifi Protect 只填一组账密并同时用于两层)。HTTP Basic 不加密凭证,快照端点只应暴露在可信网络或 TLS 之后 |
+| `auth` | — | 提供则 username/password 均非空。**与 RTSP 凭证是独立的两层**:auth 通过 WSSE 保护 SOAP、通过 Basic 认证保护 HTTP 快照端点。省略 = 全放行(推荐);要配则建议与摄像头 RTSP 账密一致(Unifi Protect 只填一组账密并同时用于两层)。HTTP Basic 不加密凭证,快照端点只应暴露在可信网络或 TLS 之后 |
 | `snapshot.url` | — | 填了走透传模式;必须是带主机名的绝对 `http(s)://` URL |
 | `snapshot.stream` | — | ffmpeg 抓帧模式下的取帧流名,默认 `streams[0].name` |
 | `snapshot.cache_seconds` | — | 快照缓存秒数;`0` 使用默认 10 秒,不允许负数 |
@@ -148,7 +148,7 @@ devices:
 `rtsp://user:pass@host:port/path?query` 拆为:
 
 - **代理目标**:`host:port`(TCP 透传的对端);
-- **StreamUri 返回值**:`rtsp://<advertise>:<代理端口>/path?query` —— **凭证不出现在 StreamUri 中**,RTSP 认证由客户端与真实摄像头端到端完成(客户端里录入的摄像头凭证 = 真实摄像头凭证);
+- `GetStreamUri` 返回 `rtsp://<advertise>:<代理端口>/path?query`，不含用户名和密码。默认由摄像头验证客户端。启用 `repacketize` 后，代理只提供配置的流，按流地址验证客户端凭证。FFmpeg 用该地址拉流。
 - **多流的代理端口分配**:与主流同 `host:port` 的流共用 `ports.rtsp`;同一非主上游的多条流显式复用一个 `proxy_port`(每个独立上游一个监听端口)。同一端口不得分配给两个上游,校验器还会检查 soap/rtsp/proxy/web 端口的全局冲突。
 
 YAML 只允许一个文档。设备或流中的 `null` 项、未知字段、额外的 `---` 文档及尾随 YAML 内容都会被拒绝。

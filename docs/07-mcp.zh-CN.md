@@ -7,20 +7,7 @@ MCP(Model Context Protocol)工具的形式暴露给 AI 客户端(Claude Code / C
 Desktop 等),使其可以直接管理本代理:例如"帮我把这个 RTSP 流加成虚拟摄像机
 并跑一遍自检"。
 
-- 实现:**官方 Go SDK** `github.com/modelcontextprotocol/go-sdk`(当前锁定
-  **v1.7.0**,Google 合作维护)。这是项目"第三方依赖仅 yaml.v3"约束的
-  **唯一例外**,理由:MCP 协议面(生命周期/会话/SSE/多版本协商)由官方库长期
-  跟进,自造收益低;该例外已同步写入 CLAUDE.md 与 docs/01/06。
-- 依赖账目:`go.mod` 中**直接**依赖恰好两个 —— `gopkg.in/yaml.v3` 与
-  `github.com/modelcontextprotocol/go-sdk`。`go.mod`/`go.sum` 里其余所有条目
-  (`golang.org/x/sync`、`golang.org/x/time`、`golang.org/x/oauth2`、
-  `golang.org/x/sys`、`github.com/google/jsonschema-go`、
-  `github.com/segmentio/asm`、`github.com/segmentio/encoding`、
-  `github.com/yosida95/uritemplate/v3`)都标注为 `// indirect`——它们是
-  go-sdk 自己的间接依赖,随 go-sdk 升到 v1.7.0 自动带入,并非本项目自行新增
-  的直接依赖。**这不违反 CLAUDE.md 中"第三方依赖仅 yaml.v3 与 go-sdk"这条
-  硬约束**(CLAUDE.md 第 24 行);go-sdk 升级导致 go.sum 变长是预期行为,不能
-  作为约束被破坏的证据。
+- 官方 Go SDK `github.com/modelcontextprotocol/go-sdk` 处理 MCP 协议协商和会话管理。参见[包间约定](06-internal-api.zh-CN.md)。
 - 传输:Streamable HTTP,单端点 `/mcp`,挂在现有 Web UI 的 mux 上
   (与 REST API 同端口),**无状态模式**(`Stateless: true`,不签发
   `Mcp-Session-Id`)。协议版本协商、405/会话/SSE 细节全部由 SDK 处理;

@@ -16,11 +16,11 @@
 - **快照支持** —— `GetSnapshotUri` 开箱即用:真实摄像头自带 HTTP 快照接口则直接透传,没有则由内置 ffmpeg 从 RTSP 流抓取 JPEG 帧(带短 TTL 缓存)。补上了上游项目缺失的能力。
 - **WS-Discovery** —— UDP 3702 组播发现,Hello / Bye / ProbeMatches 齐全,客户端可自动发现虚拟设备。
 - **TVT / ENS NVR 移动侦测事件** —— 可选的内置报警服务器接收 NVR 推送的 XML `SendAlarmStatus`(NVR 无法推送时也可每秒轮询其 `GetAlarmStatus`),把 `motionAlarm id=N` 转为第 N 台虚拟设备上的 ONVIF PullPoint 移动事件(`tns1:RuleEngine/CellMotionDetector/Motion`、`tns1:VideoSource/MotionAlarm`),见 [docs/08-alarm-server.zh-CN.md](docs/08-alarm-server.zh-CN.md)。
-- **零转码 RTSP 代理** —— 默认使用 TCP 透传。可为每台摄像头启用 [`repacketize`](docs/03-config.zh-CN.md)，对 TCP 上的 H.264 RTP 大包重新分包，无需解码。ffmpeg 仅用于快照与 UI 预览。
+- **零转码 RTSP 代理** —— 默认使用 TCP 透传。可为单台摄像头启用 [`repacketize`](docs/03-config.zh-CN.md)，让 FFmpeg 通过 RTSP/TCP 重新封装音视频流，每个 RTP 包最大 1200 字节。
 - **Web UI** —— 除 YAML 配置文件外,内嵌小型 Web 后端:在线编辑配置、RTSP 连通性探测(原生 RTSP 客户端,支持 Digest/Basic 认证与 SDP 解析)、抓取快照、MJPEG 实时预览、对虚拟设备本身做 ONVIF 自检。
 - **事务式热重载** —— 配置变更会先完成校验和 listener 预留再提交;绑定或落盘失败会恢复旧运行态,旧配置文件保持不变。
 - **Docker 优先部署** —— 多阶段构建,镜像内置 ffmpeg;提供 macvlan compose 示例,每台虚拟设备可在局域网拿到独立 IP/MAC。
-- **单二进制、极少依赖** —— 仅依赖 `gopkg.in/yaml.v3` 与官方 MCP `go-sdk`;SOAP 报文为手写 XML 模板,不用 WSDL 代码生成。
+- **单二进制** —— Go 程序内嵌 Web UI。直接运行时，重新分包、视频预览和 RTSP 快照需要 PATH 中有 `ffmpeg`。
 - **内置 MCP 服务端点** —— `/mcp`(Streamable HTTP)把设备增删改查、RTSP 探测、快照、ONVIF 自检等能力以 MCP 工具形式暴露给 Claude Code 等 AI 客户端(见 [docs/07-mcp.zh-CN.md](docs/07-mcp.zh-CN.md))。
 
 ## 文档
@@ -121,13 +121,13 @@ devices:
 
 | 层 | 配置位置 | 谁来校验 | 作用 |
 |----|----------|----------|------|
-| RTSP 密码 | `streams[].rtsp` URL 里的 `user:pass@` | **真实摄像头** | 拉流认证 |
+| RTSP 密码 | `streams[].rtsp` URL 里的 `user:pass@` | 透传时由摄像头验证，重新分包时由代理和摄像头分别验证 | 拉流认证 |
 | ONVIF 密码 | `devices[].auth`(可省略) | **onvif-proxy 本身**(WSSE + HTTP Basic) | 保护 SOAP 与快照 HTTP 接口 |
 
 关键行为:
 
-- **RTSP 认证端到端**:`GetStreamUri` 返回的地址不含凭证,ONVIF 客户端必须用**真实摄像头的 RTSP 账密**向摄像头本身认证;
-- 配置里 URL 带的 `user:pass@` 只供 onvif-proxy 自己使用(快照、预览、探测),不会下发给 ONVIF 客户端;
+- `GetStreamUri` 不含用户名和密码。透传时，客户端直接向真实摄像头认证。
+- 启用 `repacketize` 后，代理按配置的流地址验证客户端凭证，FFmpeg 用该地址连接摄像头。
 - 配置 `devices[].auth` 后,SOAP 使用 WSSE,快照 URL 使用同一组账号密码的 HTTP Basic。Basic 不加密传输,请使用可信局域网或 TLS 终止;
 - 不配 `devices[].auth` = ONVIF 与快照接口全放行(仅推荐可信内网)。
 

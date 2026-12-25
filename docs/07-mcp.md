@@ -8,25 +8,7 @@ clients (Claude Code / Claude Desktop, etc.), so they can manage this proxy
 directly — e.g. "add this RTSP stream as a virtual camera and run a
 self-test on it."
 
-- Implementation: the **official Go SDK** `github.com/modelcontextprotocol/go-sdk`
-  (currently pinned to **v1.7.0**, co-maintained with Google). This is the
-  **sole exception** to the project's "third-party dependencies limited to
-  yaml.v3" constraint, on the grounds that the MCP protocol surface
-  (lifecycle/session/SSE/multi-version negotiation) is actively maintained
-  long-term by the official library, so reimplementing it ourselves has low
-  payoff; this exception has been synced into CLAUDE.md and docs/01/06.
-- Dependency accounting: `go.mod` has exactly two **direct** requirements —
-  `gopkg.in/yaml.v3` and `github.com/modelcontextprotocol/go-sdk`. Every
-  other line in `go.mod`/`go.sum` (`golang.org/x/sync`, `golang.org/x/time`,
-  `golang.org/x/oauth2`, `golang.org/x/sys`,
-  `github.com/google/jsonschema-go`, `github.com/segmentio/asm`,
-  `github.com/segmentio/encoding`, `github.com/yosida95/uritemplate/v3`) is
-  marked `// indirect` — these are go-sdk's own transitive dependencies,
-  pulled in automatically by the go-sdk v1.7.0 upgrade, not dependencies
-  this project added on its own. **This does not violate CLAUDE.md's
-  "third-party dependencies limited to yaml.v3 and go-sdk" constraint**
-  (CLAUDE.md line 24); a longer `go.sum` from a go-sdk bump is expected and
-  is not evidence the constraint was broken.
+- The official Go SDK `github.com/modelcontextprotocol/go-sdk` handles MCP protocol negotiation and session management. See [package boundaries](06-internal-api.md).
 - Transport: Streamable HTTP, a single `/mcp` endpoint, mounted on the
   existing Web UI mux (same port as the REST API), in **stateless mode**
   (`Stateless: true`, no `Mcp-Session-Id` issued). Protocol version

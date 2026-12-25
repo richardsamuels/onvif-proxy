@@ -215,10 +215,10 @@ func (m *manager) prepareGeneration(parent context.Context, cfg *config.Config, 
 
 	for _, dev := range cfg.Devices {
 		dev := dev
-		if dev.Repacketize {
+		if dev.UsesFFmpeg() {
 			if _, err := exec.LookPath("ffmpeg"); err != nil {
 				gen.closePrepared()
-				return nil, fmt.Errorf("device %q: repacketize requires ffmpeg on PATH: %w", dev.Name, err)
+				return nil, fmt.Errorf("device %q: RTSP stream filtering requires ffmpeg on PATH: %w", dev.Name, err)
 			}
 		}
 		state := &deviceState{running: true}
@@ -260,7 +260,7 @@ func (m *manager) prepareGeneration(parent context.Context, cfg *config.Config, 
 				state: state,
 				ln:    rtspLn,
 				run: func(ctx context.Context) error {
-					if !dev.Repacketize {
+					if !dev.UsesFFmpeg() {
 						return rtspproxy.Serve(ctx, rtspLn, b.Target)
 					}
 					var sources []string
@@ -269,7 +269,7 @@ func (m *manager) prepareGeneration(parent context.Context, cfg *config.Config, 
 							sources = append(sources, stream.SourceURL())
 						}
 					}
-					return rtspproxy.ServeFFmpeg(ctx, rtspLn, sources)
+					return rtspproxy.ServeFFmpeg(ctx, rtspLn, sources, dev.StripSEI)
 				},
 			})
 		}

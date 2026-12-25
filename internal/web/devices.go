@@ -38,6 +38,7 @@ type deviceView struct {
 	Name        string        `json:"name"`
 	UUID        string        `json:"uuid"`
 	Repacketize bool          `json:"repacketize"`
+	StripSEI    bool          `json:"strip_sei"`
 	SOAPPort    int           `json:"soap_port"`
 	RTSPPort    int           `json:"rtsp_port"`
 	Running     bool          `json:"running"`
@@ -93,6 +94,7 @@ func (s *Server) deviceViews() []deviceView {
 			Name:        dev.Name,
 			UUID:        dev.UUID,
 			Repacketize: dev.Repacketize,
+			StripSEI:    dev.StripSEI,
 			SOAPPort:    dev.Ports.SOAP,
 			RTSPPort:    dev.Ports.RTSP,
 			Running:     dr.Running,
@@ -122,6 +124,7 @@ func (s *Server) deviceViews() []deviceView {
 // for the edit flow's "unchanged" semantics.
 type addDeviceRequest struct {
 	Repacketize *bool  `json:"repacketize,omitempty"`
+	StripSEI    *bool  `json:"strip_sei,omitempty"`
 	Name        string `json:"name"`
 	SOAPPort    int    `json:"soap_port"`
 	RTSPPort    int    `json:"rtsp_port"`
@@ -185,6 +188,9 @@ func buildDevice(req addDeviceRequest) *config.Device {
 	dev := &config.Device{
 		Name:  req.Name,
 		Ports: config.Ports{SOAP: req.SOAPPort, RTSP: req.RTSPPort},
+	}
+	if req.StripSEI != nil {
+		dev.StripSEI = *req.StripSEI
 	}
 	if req.Repacketize != nil {
 		dev.Repacketize = *req.Repacketize
@@ -389,6 +395,9 @@ func editDevice(req addDeviceRequest, orig *config.Device) *config.Device {
 	if dev.Auth == nil && req.Auth != nil && req.Auth.Username != "" &&
 		req.Auth.Password == "" && orig.Auth != nil {
 		dev.Auth = &config.Auth{Username: req.Auth.Username, Password: orig.Auth.Password}
+	}
+	if req.StripSEI == nil {
+		dev.StripSEI = orig.StripSEI
 	}
 	if req.Repacketize == nil {
 		dev.Repacketize = orig.Repacketize

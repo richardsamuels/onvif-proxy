@@ -38,7 +38,7 @@ func checkReaderAuth(t *testing.T, method auth.Method, path string) {
 	camera, upstream, idr := startCamera(t, method)
 	// The configured source has no credentials. The camera challenges the
 	// reader and verifies the Authorization header on both DESCRIBE and SETUP.
-	addr := startRelay(t, upstream+path)
+	addr := startRelay(t, false, upstream+path)
 	unknown, _ := describe(t, addr+"/video?profile=other", base.StatusNotFound)
 	unknown.Close()
 	first, _ := describe(t, addr+path, base.StatusUnauthorized)
@@ -82,14 +82,15 @@ devices:
 	if cached != "rtsp://"+address+path {
 		t.Fatalf("unexpected advertised URI %s", cached)
 	}
-	for i, enabled := range []bool{false, true, false} {
+	for i, mode := range []struct{ repacketize, strip bool }{{false, false}, {true, false}, {false, true}, {true, true}, {false, false}} {
 		if i != 0 {
 			ln, err = net.Listen("tcp4", address)
 			if err != nil {
 				t.Fatal(err)
 			}
 		}
-		d.Repacketize = enabled
+		d.Repacketize, d.StripSEI = mode.repacketize, mode.strip
+		enabled := d.UsesFFmpeg()
 		if d.StreamURI("127.0.0.1", d.Streams[0]) != cached {
 			t.Fatal("stream address changed")
 		}
@@ -98,13 +99,13 @@ devices:
 		done := make(chan error, 1)
 		go func() {
 			if enabled {
-				done <- ServeFFmpeg(ctx, ln, []string{d.Streams[0].SourceURL()})
+				done <- ServeFFmpeg(ctx, ln, []string{d.Streams[0].SourceURL()}, d.StripSEI)
 			} else {
 				done <- Serve(ctx, ln, d.Streams[0].TargetAddr())
 			}
 		}()
 		client, desc := describe(t, viewerURL(cached), base.StatusOK)
-		checkPlayback(t, camera, client, desc, idr, enabled)
+		checkPlayback(t, camera, client, desc, idr, enabled, d.StripSEI)
 		cancel()
 		if err := <-done; err != context.Canceled {
 			t.Fatal(err)

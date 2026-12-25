@@ -40,6 +40,7 @@ devices:
     uuid: ""
     mac: ""
     serial: ""
+    strip_sei: false    # Remove H.264 SEI metadata, including captions, with FFmpeg.
     repacketize: false  # Use FFmpeg stream copy over RTSP/TCP with 1,200-byte RTP packets.
     ports:
       soap: 8081   # ONVIF SOAP endpoint (+ /onvif/snapshot)

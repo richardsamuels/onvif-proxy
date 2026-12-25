@@ -118,6 +118,7 @@ export function DeviceModal({ mode, device, onClose, onSaved }: Props) {
   const t = useT();
   const [name, setName] = useState(device?.name ?? "");
   const [soapPort, setSoapPort] = useState(device ? String(device.soap_port) : "");
+  const [stripSEI, setStripSEI] = useState(device?.strip_sei ?? false);
   const [repacketize, setRepacketize] = useState(device?.repacketize ?? false);
   const [rtspPort, setRtspPort] = useState(device ? String(device.rtsp_port) : "");
   const [authUser, setAuthUser] = useState(device?.auth_user ?? "");
@@ -239,6 +240,7 @@ export function DeviceModal({ mode, device, onClose, onSaved }: Props) {
       soap_port: num(soapPort),
       rtsp_port: num(rtspPort),
       repacketize,
+      strip_sei: stripSEI,
       streams: streams.map((s) => ({
         name: s.name.trim(),
         rtsp: s.rtsp.trim(),
@@ -409,6 +411,10 @@ export function DeviceModal({ mode, device, onClose, onSaved }: Props) {
         <label>
           <input type="checkbox" checked={repacketize} onChange={(e) => setRepacketize(e.currentTarget.checked)} />
           {" "}{t.fieldRepacketize}
+        </label>
+        <label>
+          <input type="checkbox" checked={stripSEI} onChange={(e) => setStripSEI(e.currentTarget.checked)} />
+          {" "}{t.fieldStripSEI}
         </label>
 
         <div class="inline">

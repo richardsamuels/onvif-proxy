@@ -4,7 +4,7 @@
 
 > 本文档是并行开发各包时的**签名契约**。实现必须精确匹配这里的导出签名;若实现中发现契约不合理,改动前先更新本文档。`internal/config` 已实现,其余包以它为地基。
 
-模块路径:`github.com/Aiaid/onvif-proxy`。依赖规则:所有包可 import `internal/config` 与标准库;**禁止新增第三方依赖**(go.mod 直接依赖仅 yaml.v3,唯一例外:`internal/web` 可 import 官方 `github.com/modelcontextprotocol/go-sdk/mcp` 实现 `/mcp` 端点,契约见 `docs/07-mcp.zh-CN.md`);包之间除下述声明外不得互相 import。
+模块路径为 `github.com/Aiaid/onvif-proxy`。所有包均可引用标准库和 `internal/config`。YAML 解析限于配置包，MCP SDK 限于 `internal/web`，gortsplib 及其 RTP 依赖限于 `internal/rtspproxy`。其余包间依赖见下文。
 
 ## internal/config(已实现,只读参考)
 
@@ -23,7 +23,7 @@ func WriteDefault(path string) error             // 以 0600 权限排他创建�
 func ApplyEnvOverrides(cfg *Config) ([]string, error) // ONVIF_* env 覆盖(仅内存,覆盖后重校验);返回已应用项供日志
 func DetectAdvertiseIP() string
 
-type Device struct { Name, UUID, MAC, Serial string; Ports Ports; Info Info;
+type Device struct { Repacketize bool; Name, UUID, MAC, Serial string; Ports Ports; Info Info;
                      Auth *Auth; Streams []*Stream; Snapshot Snapshot }
 func (d *Device) PrimaryStream() *Stream
 func (d *Device) StreamByName(name string) *Stream
@@ -157,7 +157,7 @@ func (s *Server) SetDevices(devices []Device)    // 热重载:删除、新增或
 func (s *Server) Log() []LogEntry                // 最近 50 条,新在前
 ```
 
-## internal/rtspproxy(TCP 透传)
+## internal/rtspproxy
 
 ```go
 package rtspproxy
@@ -167,6 +167,9 @@ package rtspproxy
 // 全双工共享空闲超时。
 func Run(ctx context.Context, listenPort int, target string) error
 func Serve(ctx context.Context, ln net.Listener, target string) error
+
+// 在预绑定的 TCP 监听器上用 FFmpeg 转发配置的流地址。
+func ServeFFmpeg(ctx context.Context, ln net.Listener, sources []string) error
 ```
 
 ## internal/rtsp(原生 RTSP 探测客户端)

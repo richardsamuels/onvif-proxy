@@ -4,7 +4,7 @@
 
 > This document is the **signature contract** used while developing the packages in parallel. Implementations must match the exported signatures here exactly; if an implementation reveals that the contract is unreasonable, update this document before making the change. `internal/config` is already implemented; the remaining packages are built on top of it as the foundation.
 
-Module path: `github.com/Aiaid/onvif-proxy`. Dependency rules: every package may import `internal/config` and the standard library; **adding new third-party dependencies is forbidden** (the only direct go.mod dependency is yaml.v3, with one exception: `internal/web` may import the official `github.com/modelcontextprotocol/go-sdk/mcp` to implement the `/mcp` endpoint — see the contract in `docs/07-mcp.md`); packages must not import one another beyond what is declared below.
+Module path `github.com/Aiaid/onvif-proxy`. All packages may import the standard library and `internal/config`. Keep YAML parsing in config, the MCP SDK in `internal/web` and gortsplib and its RTP dependencies in `internal/rtspproxy`. Follow the package boundaries below.
 
 ## internal/config (already implemented, read-only reference)
 
@@ -23,7 +23,7 @@ func WriteDefault(path string) error             // exclusive-create starter con
 func ApplyEnvOverrides(cfg *Config) ([]string, error) // ONVIF_* env overrides (in-memory only, re-validated after overriding); returns the applied items for logging
 func DetectAdvertiseIP() string
 
-type Device struct { Name, UUID, MAC, Serial string; Ports Ports; Info Info;
+type Device struct { Repacketize bool; Name, UUID, MAC, Serial string; Ports Ports; Info Info;
                      Auth *Auth; Streams []*Stream; Snapshot Snapshot }
 func (d *Device) PrimaryStream() *Stream
 func (d *Device) StreamByName(name string) *Stream
@@ -156,7 +156,7 @@ func (s *Server) SetDevices(devices []Device)    // hot reload: sends Bye/Hello 
 func (s *Server) Log() []LogEntry                // last 50 entries, newest first
 ```
 
-## internal/rtspproxy (TCP pass-through)
+## internal/rtspproxy
 
 ```go
 package rtspproxy
@@ -167,6 +167,9 @@ package rtspproxy
 // a shared bidirectional idle timeout.
 func Run(ctx context.Context, listenPort int, target string) error
 func Serve(ctx context.Context, ln net.Listener, target string) error
+
+// Serve configured stream URLs via FFmpeg on a prebound TCP listener.
+func ServeFFmpeg(ctx context.Context, ln net.Listener, sources []string) error
 ```
 
 ## internal/rtsp (native RTSP probing client)

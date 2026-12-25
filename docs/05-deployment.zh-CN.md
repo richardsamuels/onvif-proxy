@@ -138,7 +138,7 @@ volumes:
 
 ```bash
 go build -o onvif-proxy ./cmd/onvif-proxy
-./onvif-proxy -config config.yaml      # 需 PATH 中有 ffmpeg(仅快照/预览用)
+./onvif-proxy -config config.yaml      # 重新分包、RTSP 快照和预览需 PATH 中有 ffmpeg
 ```
 
 macOS 上开发调试完全可行(组播发现在同一局域网内可用);生产建议 Linux。

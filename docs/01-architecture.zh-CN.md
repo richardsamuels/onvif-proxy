@@ -5,7 +5,7 @@
 ## 1. 设计目标
 
 1. **规范优先**:严格按 ONVIF Core Spec / Media Service Spec / SOAP 1.2 / WS-Discovery 实现,所有响应(包括错误)都是格式合法的 SOAP 报文;不出现"未实现方法 → 裸 HTTP 500"。
-2. **零转码**:视频流走 TCP 透传,代理本身不解码不转码;ffmpeg 仅用于快照与 UI 预览这类低频操作。
+2. **零转码**。默认直接透传 TCP 数据。启用 `repacketize` 后，FFmpeg 将已编码的音视频重新封装为 RTP 包。
 3. **单二进制**:Go 编译产物自包含(Web UI 静态资源用 `go:embed` 打进二进制),Docker 镜像只需再加一个 ffmpeg。
 4. **配置即真相**:YAML 配置文件是唯一持久化状态;Web UI 的修改最终落盘到同一个 YAML,重启无损。
 
@@ -56,7 +56,7 @@
 | **WS-Discovery** | 单个 UDP 监听器代答所有虚拟设备;实现 Hello/Bye/Probe→ProbeMatches |
 | **Event Service** | 每设备的 ONVIF PullPoint 事件(`/onvif/event_service`);持有该设备的移动侦测状态与各订阅的消息队列 |
 | **报警接收器** | 可选 HTTP 监听(`alarm.port`),接收 TVT/ENS `SendAlarmStatus` 推送,或轮询设备的 `GetAlarmStatus`(`alarm.poll`);把 `motionAlarm id=N` 映射到 `devices[N-1]` 并驱动其 Event Service,见 docs/08-alarm-server.zh-CN.md |
-| **RTSP TCP Proxy** | `io.Copy` 双向透传到真实摄像头的 RTSP 端口;RTSP 认证端到端(客户端凭证直达真实摄像头) |
+| **RTSP 代理** | 默认使用 `io.Copy` 双向透传。启用重新分包时，gortsplib 处理客户端会话，同一源的读者共用本地 FFmpeg 发布端。 |
 | **Web Server** | REST API + 内嵌 UI;RTSP 原生探测(OPTIONS/DESCRIBE + Digest 认证);调用 ffmpeg 提供快照与 MJPEG 预览;ONVIF 自检;内嵌 `/mcp` 端点,暴露 12 个 MCP 工具(设备增删改查、RTSP 探测、快照、ONVIF 自检等),详见 docs/07-mcp.zh-CN.md |
 
 ## 3. 关键数据流
@@ -68,7 +68,8 @@ Protect ──UDP Probe──▶ WS-Discovery ──ProbeMatches(XAddrs=http://i
 Protect ──GetSystemDateAndTime(免认证,校时)──▶ Device Service
 Protect ──GetCapabilities / GetServices(带 WSSE)──▶ Device Service(返回 Media XAddr)
 Protect ──GetProfiles / GetStreamUri──▶ Media Service(返回 rtsp://ip:rtspProxyPort/<path>)
-Protect ──RTSP DESCRIBE/SETUP/PLAY──▶ RTSP Proxy ──透传──▶ 真实摄像头
+Protect ──RTSP/TCP──▶ RTSP 代理 ──▶ 摄像头（默认）
+Protect ◀──RTSP/TCP── gortsplib ◀── FFmpeg ◀── 摄像头（重新分包）
 ```
 
 ### 3.2 快照
@@ -135,7 +136,7 @@ onvif-proxy/
 │   │   └── server.go              # 每设备 HTTP server、路由、快照端点
 │   ├── alarm/                     # TVT/ENS SendAlarmStatus 接收器(移动状态、hold 超时)
 │   ├── discovery/                 # WS-Discovery UDP 监听与报文
-│   ├── rtspproxy/                 # TCP 透传代理
+│   ├── rtspproxy/                 # TCP 透传及 FFmpeg 转发
 │   ├── rtsp/                      # 原生 RTSP 探测客户端(OPTIONS/DESCRIBE、Digest、SDP 解析)
 │   ├── mediautil/                 # ffmpeg 快照 / MJPEG 预览封装
 │   └── web/
@@ -159,8 +160,8 @@ onvif-proxy/
 |------|------|------|
 | SOAP 实现 | **手写 XML 模板**,不用 WSDL 代码生成 | ONVIF WSDL 生成的 Go 代码庞大且难控;上游项目的 500 问题正源于 soap 库对未注册方法的粗暴处理。手写模板可逐字节对照真实摄像头报文,且 Fault 语义完全可控 |
 | XML 解析 | 标准库 `encoding/xml`(token 流式) | 只需提取 Body 首个子元素名 + 少量参数 + WSSE 头,无需完整反序列化 |
-| 配置 | `gopkg.in/yaml.v3` | 核心路径唯一第三方依赖;支持注释保留场景可后续评估 |
-| MCP 端点 | 官方 `github.com/modelcontextprotocol/go-sdk` | 依赖最小化约束的唯一例外(见 docs/07):MCP 协议面(生命周期/会话/SSE/版本协商)由官方库长期跟进,自造收益低;仅 `internal/web` 的 `/mcp` 路由使用 |
+| 配置 | `gopkg.in/yaml.v3` | 解析并校验 YAML |
+| MCP 端点 | `github.com/modelcontextprotocol/go-sdk` | 处理 `/mcp` 会话和协议协商 |
 | UUID/MAC | `crypto/rand` 自生成(RFC 4122 v4 / 本地管理 MAC) | 免依赖;首次生成后写回 YAML 持久化,保证客户端眼中设备身份稳定 |
 | 快照/预览 | 外部 ffmpeg 进程 | 拉流解码自实现成本过高;ffmpeg 在 Docker 镜像内置,宿主机跑则要求 PATH 中存在 |
 | RTSP 探测 | **原生实现**(不走 ffmpeg) | UI"测试连接"需要精确区分错误类别(TCP 不通 / 401 认证失败 / 404 路径错 / SDP 无视频轨),ffmpeg 的报错不可编程解析 |
@@ -171,11 +172,11 @@ onvif-proxy/
 - 每个 Virtual Device 的 HTTP server、RTSP 代理各自独立 goroutine;`Manager` 用 `context` 树统一取消。
 - 热重载语义:**事务式 stop-then-start**。配置写操作串行执行;先停旧实例,同步预绑定候选配置的全部 SOAP/RTSP 端口,只有完整启动成功的候选实例才会原子落盘。绑定、启动或写文件失败会恢复上一代实例并保持旧文件不变。设备状态来自真实 listener 状态,不再把所有已配置设备一律显示为运行中。
 - `server.advertise_ip`、Discovery 元数据和 Discovery 开关支持实时重载;Web 认证中间件逐请求读取生效配置,因此账号密码可实时轮换。会改变 listener 的 `web.enabled`/`web.port` 则明确返回“需重启”,不会假装已经生效。
-- ffmpeg 子进程与 HTTP 请求生命周期绑定:客户端断开 → context 取消 → 进程组 kill,不留僵尸。
+- 快照和预览进程跟随 HTTP 请求。重新分包时，每个活跃源共用一个 FFmpeg 进程，源空闲或监听器关闭时终止进程。
 - 优雅退出:SIGTERM → WS-Discovery 发 Bye → 关闭全部 listener → 等待在途请求(超时 5s)。
 
 ## 7. 非目标(明确不做)
 
 - PTZ、音频回传、Events/门铃、ONVIF Profile T/G/M —— Profile S 直播 + 快照即满足 Unifi Protect 收编需求。
-- RTSP 重新封装/转码 —— 客户端拿到的流就是真实摄像头的流。TCP 代理本身与编码无关,但本 Profile S 实现会明确拒绝 H.265/HEVC 配置,因为 Profile S 没有 H.265 编码器类型。
+- 视频转码。FFmpeg 重新封装时直接复制已编码的流。TCP 代理本身与编码无关,但本 Profile S 实现会明确拒绝 H.265/HEVC 配置,因为 Profile S 没有 H.265 编码器类型。
 - 多节点/集群 —— 单进程单配置文件。

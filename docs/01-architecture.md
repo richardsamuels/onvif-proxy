@@ -5,7 +5,7 @@
 ## 1. Design Goals
 
 1. **Spec-first**: strictly implement the ONVIF Core Spec / Media Service Spec / SOAP 1.2 / WS-Discovery; every response (including errors) is a well-formed SOAP message — no "unimplemented method → bare HTTP 500".
-2. **Zero transcoding**: video streams pass through over TCP; the proxy itself never decodes or transcodes. ffmpeg is only used for low-frequency operations such as snapshots and UI preview.
+2. **Zero transcoding**. The default TCP proxy relays bytes directly. With `repacketize` enabled, FFmpeg copies encoded media into new RTP packets.
 3. **Single binary**: the Go build output is self-contained (Web UI static assets are baked into the binary via `go:embed`); the Docker image only needs to add ffmpeg on top.
 4. **Config is the source of truth**: the YAML config file is the only persisted state; Web UI edits are ultimately flushed to the same YAML, surviving restarts without loss.
 
@@ -59,7 +59,7 @@
 | **WS-Discovery** | A single UDP listener answers on behalf of all virtual devices; implements Hello/Bye/Probe→ProbeMatches |
 | **Event Service** | Per-device ONVIF PullPoint events (`/onvif/event_service`); holds the device's motion state and per-subscription queues |
 | **Alarm Receiver** | Optional HTTP listener (`alarm.port`) for TVT/ENS `SendAlarmStatus` pushes, or a poller of the device's `GetAlarmStatus` (`alarm.poll`); maps `motionAlarm id=N` to `devices[N-1]` and drives its Event Service — see docs/08-alarm-server.md |
-| **RTSP TCP Proxy** | `io.Copy` bidirectional pass-through to the real camera's RTSP port; RTSP auth is end-to-end (client credentials go straight through to the real camera) |
+| **RTSP proxy** | By default, `io.Copy` relays traffic in both directions. In FFmpeg mode, gortsplib handles client sessions and shares a local FFmpeg publisher across readers of each source. |
 | **Web Server** | REST API + embedded UI; native RTSP probing (OPTIONS/DESCRIBE + Digest auth); invokes ffmpeg to provide snapshots and MJPEG preview; ONVIF self-test; embeds the `/mcp` endpoint, exposing 12 MCP tools (device CRUD, RTSP probe, snapshot, ONVIF self-test, etc.) — see docs/07-mcp.md for details |
 
 ## 3. Key Data Flows
@@ -71,7 +71,8 @@ Protect ──UDP Probe──▶ WS-Discovery ──ProbeMatches(XAddrs=http://i
 Protect ──GetSystemDateAndTime (unauthenticated, time sync)──▶ Device Service
 Protect ──GetCapabilities / GetServices (with WSSE)──▶ Device Service (returns Media XAddr)
 Protect ──GetProfiles / GetStreamUri──▶ Media Service (returns rtsp://ip:rtspProxyPort/<path>)
-Protect ──RTSP DESCRIBE/SETUP/PLAY──▶ RTSP Proxy ──pass-through──▶ real camera
+Protect ──RTSP/TCP──▶ RTSP proxy ──▶ camera (default)
+Protect ◀──RTSP/TCP── gortsplib ◀── FFmpeg ◀── camera (repacketize)
 ```
 
 ### 3.2 Snapshot
@@ -138,7 +139,7 @@ onvif-proxy/
 │   │   └── server.go              # per-device HTTP server, routing, snapshot endpoint
 │   ├── alarm/                     # TVT/ENS SendAlarmStatus receiver (motion state, hold timeout)
 │   ├── discovery/                 # WS-Discovery UDP listener and message handling
-│   ├── rtspproxy/                 # TCP pass-through proxy
+│   ├── rtspproxy/                 # TCP passthrough and FFmpeg relay
 │   ├── rtsp/                      # native RTSP probe client (OPTIONS/DESCRIBE, Digest, SDP parsing)
 │   ├── mediautil/                 # ffmpeg snapshot / MJPEG preview wrapper
 │   └── web/
@@ -162,8 +163,8 @@ onvif-proxy/
 |------|------|------|
 | SOAP implementation | **Hand-written XML templates**, no WSDL code generation | ONVIF-WSDL-generated Go code is bulky and hard to control; the upstream project's 500 issue stems precisely from its SOAP library's crude handling of unregistered methods. Hand-written templates can be diffed byte-for-byte against real camera messages, and Fault semantics stay fully under our control |
 | XML parsing | standard library `encoding/xml` (token-stream style) | Only needs to extract the first child element name of the Body, a handful of parameters, and the WSSE header — no need for full deserialization |
-| Config | `gopkg.in/yaml.v3` | The sole third-party dependency on the core path; support for comment-preserving scenarios can be evaluated later |
-| MCP endpoint | official `github.com/modelcontextprotocol/go-sdk` | The single exception to the dependency-minimization constraint (see docs/07): the MCP protocol surface (lifecycle/session/SSE/version negotiation) is maintained long-term by the official library, and reinventing it has low payoff; used only by the `/mcp` route in `internal/web` |
+| Config | `gopkg.in/yaml.v3` | Decode and validate YAML |
+| MCP endpoint | `github.com/modelcontextprotocol/go-sdk` | Handles MCP sessions and protocol negotiation for `/mcp` |
 | UUID/MAC | self-generated via `crypto/rand` (RFC 4122 v4 / locally administered MAC) | No dependency required; persisted back to YAML after first generation, keeping the device identity stable in the client's eyes |
 | Snapshot/preview | external ffmpeg process | Implementing stream pulling/decoding in-house would be too costly; ffmpeg is bundled in the Docker image, and running on the host requires it to be present on PATH |
 | RTSP probing | **native implementation** (not via ffmpeg) | The UI's "test connection" needs to precisely distinguish error categories (TCP unreachable / 401 auth failure / 404 wrong path / SDP has no video track); ffmpeg's error output cannot be parsed programmatically |
@@ -174,11 +175,11 @@ onvif-proxy/
 - Each Virtual Device's HTTP server and RTSP proxy run in their own goroutine; `Manager` uses a `context` tree for unified cancellation.
 - Hot reload semantics: **transactional stop-then-start**. Config mutations are serialized; the old generation stops, every candidate SOAP/RTSP port is synchronously pre-bound, and only a fully started candidate is atomically persisted. A bind/start/write failure restores the previous generation and leaves the old file intact. Device status reflects listener failures instead of reporting every configured device as running.
 - `server.advertise_ip`, Discovery metadata and the Discovery enable switch reload live. Web credentials reload live through request-time auth lookup; listener-affecting `web.enabled`/`web.port` changes are rejected with a restart-required error instead of pretending to apply.
-- ffmpeg child process lifetime is bound to the HTTP request lifetime: client disconnects → context cancelled → process group killed, leaving no zombies.
+- Snapshot and preview jobs follow the HTTP request lifetime. An RTSP relay shares one FFmpeg process per active source and stops it when the source is idle or the listener shuts down.
 - Graceful shutdown: SIGTERM → WS-Discovery sends Bye → all listeners closed → in-flight requests awaited (5s timeout).
 
 ## 7. Non-Goals (explicitly out of scope)
 
 - PTZ, audio backchannel, Events/doorbell, ONVIF Profile T/G/M — Profile S live streaming + snapshot already satisfies Unifi Protect adoption requirements.
-- RTSP re-muxing/transcoding — the stream the client receives is exactly the real camera's stream. The TCP proxy is codec-agnostic, but this Profile S implementation intentionally rejects H.265/HEVC configurations because Profile S has no H.265 encoder type.
+- Video transcoding. FFmpeg copies the encoded stream when remuxing. The TCP proxy is codec-agnostic, but this Profile S implementation intentionally rejects H.265/HEVC configurations because Profile S has no H.265 encoder type.
 - Multi-node/cluster — single process, single config file.

@@ -11,8 +11,6 @@ server:
   # IP advertised in WS-Discovery XAddrs and stream URIs. Empty = auto-detect.
   advertise_ip: ""
   discovery: true
-  # List Protect controller IPv4 addresses to use camera names on adoption.
-  unifi_protect_ips: []  # Example: ["192.168.1.1"]
 
 web:
   enabled: true
@@ -42,7 +40,7 @@ devices:
     uuid: ""
     mac: ""
     serial: ""
-    repacketize: false  # Split oversized H.264 RTP packets over RTSP/TCP.
+    repacketize: false  # Use FFmpeg stream copy over RTSP/TCP with 1,200-byte RTP packets.
     ports:
       soap: 8081   # ONVIF SOAP endpoint (+ /onvif/snapshot)
       rtsp: 8554   # RTSP passthrough proxy

@@ -138,7 +138,7 @@ Map ports one by one (8080, each device's soap/rtsp ports, and `alarm.port`, def
 
 ```bash
 go build -o onvif-proxy ./cmd/onvif-proxy
-./onvif-proxy -config config.yaml      # requires ffmpeg on PATH (used only for snapshots/preview)
+./onvif-proxy -config config.yaml      # FFmpeg on PATH for repacketization, RTSP snapshots and previews
 ```
 
 Developing and debugging on macOS is entirely workable (multicast discovery works within the same LAN); Linux is recommended for production.

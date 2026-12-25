@@ -16,11 +16,11 @@ An **RTSP → ONVIF virtual camera proxy** written in Go. It wraps any existing 
 - **Snapshot support** — `GetSnapshotUri` works out of the box: pass through the real camera's HTTP snapshot URL when it has one, or let the built-in ffmpeg grabber pull a JPEG frame straight from the RTSP stream (with short-TTL caching). This fills a gap left open by the upstream projects.
 - **WS-Discovery** — multicast discovery on UDP 3702 with Hello / Bye / ProbeMatches, so clients find the virtual devices automatically.
 - **Motion events from TVT / ENS NVRs** — an optional built-in alarm server receives the NVR's XML `SendAlarmStatus` pushes (or polls its `GetAlarmStatus` every second when the NVR can't push) and turns `motionAlarm id=N` into ONVIF PullPoint motion events (`tns1:RuleEngine/CellMotionDetector/Motion`, `tns1:VideoSource/MotionAlarm`) on the N-th virtual device (see [docs/08-alarm-server.md](docs/08-alarm-server.md)).
-- **Zero-transcode RTSP proxy** — Each camera uses TCP passthrough by default. Enable [`repacketize`](docs/03-config.md) to split oversized H.264 RTP packets over TCP without decoding video. ffmpeg is only used for snapshots and UI previews.
+- **Zero-transcode RTSP proxy** — Cameras use TCP passthrough by default. Enable [`repacketize`](docs/03-config.md) per camera to have FFmpeg remux its streams over RTSP/TCP with a 1,200-byte RTP packet limit.
 - **Web UI** — besides the YAML config file, a small embedded web backend lets you edit the config online, probe RTSP connectivity (native RTSP client with Digest/Basic auth and SDP parsing), grab snapshots, watch a live MJPEG preview, and run an ONVIF self-test against the virtual device itself.
 - **Transactional hot reload** — configuration changes validate and reserve their listeners before being committed; bind or persistence failures restore the previous runtime and leave the old config file intact.
 - **Docker-first deployment** — multi-stage build with ffmpeg baked in; macvlan compose example so each virtual device can get its own IP/MAC on your LAN.
-- **Single binary, minimal dependencies** — `gopkg.in/yaml.v3` plus the official MCP `go-sdk`; SOAP messages are hand-written XML templates, no WSDL code generation.
+- **Single binary** — The Go binary embeds the web UI. Standalone installations need `ffmpeg` on PATH for repacketization, video previews and RTSP snapshots.
 - **MCP server built in** — `/mcp` (Streamable HTTP) exposes device management, RTSP probing, snapshots and the ONVIF self-test as MCP tools for AI clients such as Claude Code (see [docs/07-mcp.md](docs/07-mcp.md)).
 
 ## Documentation
@@ -123,13 +123,13 @@ There are **two independent credential layers** — a frequent point of confusio
 
 | Layer | Where it lives | Verified by | Purpose |
 |-------|----------------|-------------|---------|
-| RTSP credentials | `user:pass@` inside `streams[].rtsp` | the **real camera** | pulling the stream |
+| RTSP credentials | `user:pass@` inside `streams[].rtsp` | camera in passthrough mode, proxy and camera in FFmpeg mode | pulling the stream |
 | ONVIF credentials | `devices[].auth` (optional) | **onvif-proxy** (WSSE + HTTP Basic) | protecting SOAP and the snapshot HTTP endpoint |
 
 Key behavior:
 
-- **RTSP auth is end-to-end**. `GetStreamUri` never exposes credentials; the ONVIF client must authenticate against the real camera with the **camera's own RTSP credentials**.
-- The `user:pass@` in the config is only used by onvif-proxy itself (snapshots, previews, probing) and is never handed to ONVIF clients.
+- `GetStreamUri` omits the username and password. In passthrough mode, the camera authenticates the client directly.
+- With `repacketize` enabled, the proxy checks client credentials against the configured stream URL. FFmpeg uses that URL to connect to the camera.
 - When `devices[].auth` is configured, SOAP uses WSSE and the snapshot URL uses the same pair through HTTP Basic. Basic auth does not encrypt transport, so use a trusted LAN or TLS termination.
 - Omitting `devices[].auth` means the ONVIF and snapshot endpoints accept any client (recommended only for trusted LANs).
 

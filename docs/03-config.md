@@ -4,7 +4,7 @@
 
 The configuration file is YAML, with a default path of `./config.yaml` (overridable via the `-config` flag or the `CONFIG` environment variable). It is created and rewritten with owner-only permissions (`0600`) because it can contain RTSP and Web passwords. Edits made through the Web UI are validated and then **atomically written back** to the same file; auto-generated persistent fields (uuid, mac) are also written back. A small set of global fields support runtime overrides via environment variables (see Section 3), which makes it easy to change config in Docker deployments without mounting a file.
 
-Hot reload applies device settings plus `server.advertise_ip`, `server.discovery`, `server.unifi_protect_ips`, the `alarm` section, and Web credentials live (a reload resets every device's motion state to inactive). Changing `web.enabled` or `web.port` through the API requires a process restart, so such an API update is rejected without writing the file. Startup-time environment overrides remain supported for all listed fields, including `ONVIF_WEB_ENABLED` and `ONVIF_WEB_PORT`.
+Hot reload applies device settings plus `server.advertise_ip`, `server.discovery`, the `alarm` section, and Web credentials live (a reload resets every device's motion state to inactive). Changing `web.enabled` or `web.port` through the API requires a process restart, so such an API update is rejected without writing the file. Startup-time environment overrides remain supported for all listed fields, including `ONVIF_WEB_ENABLED` and `ONVIF_WEB_PORT`.
 
 ## 1. Full example
 
@@ -17,7 +17,6 @@ server:
   advertise_ip: ""
   # WS-Discovery switch (turn off if you only want to add devices manually in some environments)
   discovery: true
-  unifi_protect_ips: []  # ["192.168.1.1"]
 
 web:
   enabled: true
@@ -112,7 +111,6 @@ devices:
 |------|------|------|------|
 | `advertise_ip` | string | auto-detected | A valid IPv4 address written into XAddrs / StreamUri / SnapshotUri. **URIs inside HTTP responses preferentially use the request's Host header** (NAT-friendly); this field is mainly used for WS-Discovery |
 | `discovery` | bool | true | Whether to start UDP 3702 |
-| `unifi_protect_ips` | string[] | `[]` | List the IPv4 addresses of your UniFi Protect controllers. For these clients only, `GetDeviceInformation` splits each camera’s `name` at the first space into manufacturer and model for adoption. A single word becomes the model. Other clients receive the configured or default values. Matching uses the TCP peer address and ignores forwarded headers. |
 
 ### alarm
 
@@ -133,14 +131,14 @@ Channel mapping: `motionAlarm id="N"` drives `devices[N-1]`, so device order in 
 |------|:---:|------|
 | `name` | ✅ | Non-empty; URL-encoded when entering the scope |
 | `uuid` / `mac` / `serial` | — | Generated and **written back to the file** if empty; uuid must be a valid UUID, mac must be a 6-byte MAC-48 address |
-| `repacketize` | `false` | Split oversized H.264 RTP packets without transcoding. Applies to all streams on this camera using RTSP/TCP with a unique payload type and `packetization-mode=1`. The 1,200-byte limit includes the RTP header. UDP, audio, other codecs and RTCP pass through unchanged. |
+| `repacketize` | `false` | Enable FFmpeg stream copy for all streams on this camera. Clients must use RTSP over TCP. FFmpeg limits RTP packets to 1,200 bytes without transcoding. Concurrent viewers share one process per active source. Each combination of port, path and query must point to a single source URL, including credentials. The Docker image includes FFmpeg. Standalone installations need `ffmpeg` on PATH. |
 | `ports.soap` / `ports.rtsp` | ✅ | 1-65535; **no conflicts across all devices plus the web port** (validation failure rejects load/save) |
 | `streams[]` | ✅ | At least 1 entry; each → one ONVIF Profile. `name` must be unique within the device (lowercase letters/digits/underscore, used in tokens: `profile_<name>` / `vec_<name>`); the first entry is the primary stream |
 | `streams[].rtsp` | ✅ | Must use the `rtsp://` scheme; may include userinfo; host and path are parsed for use as the proxy target and StreamUri path |
 | `streams[].codec` | — | `h264` (default), `jpeg` (including MJPEG sources), or `mpeg4`; drives the ONVIF `Encoding`, codec-specific configuration node, options, and guaranteed-instance counts. H.265/HEVC is rejected because Profile S has no H.265 encoding |
 | `streams[].width/height/framerate/bitrate` | ✅ | Positive integers; used only for ONVIF capability advertisement, does not affect the actual stream |
 | `streams[].proxy_port` | — | **Required** when this stream's upstream host:port differs from the primary stream. All streams on the same non-primary upstream must reuse the same value; one port cannot point to different upstreams. Omit it for streams on the primary upstream, which share `ports.rtsp` |
-| `auth` | — | If provided, both username and password must be non-empty. **This is a layer independent from RTSP credentials**: `auth` protects SOAP with WSSE and the snapshot HTTP endpoint with Basic auth, while RTSP authentication is done end-to-end between the client and the real camera. Omitting it = no auth required (recommended); if configured, it's suggested to match the camera's RTSP credentials (Unifi Protect only accepts one set of credentials and uses it for both layers). HTTP Basic does not encrypt credentials, so expose the snapshot endpoint only on a trusted network or through TLS |
+| `auth` | — | If provided, both username and password must be non-empty. **This is a layer independent from RTSP credentials**: `auth` protects SOAP with WSSE and the snapshot HTTP endpoint with Basic auth. Omitting it = no auth required (recommended); if configured, it's suggested to match the camera's RTSP credentials (Unifi Protect only accepts one set of credentials and uses it for both layers). HTTP Basic does not encrypt credentials, so expose the snapshot endpoint only on a trusted network or through TLS |
 | `snapshot.url` | — | If set, uses passthrough mode; must be an absolute `http(s)://` URL with a host |
 | `snapshot.stream` | — | The stream name used for frame grabbing in ffmpeg mode; defaults to `streams[0].name` |
 | `snapshot.cache_seconds` | — | Snapshot cache duration; `0` uses the 10-second default and negative values are rejected |
@@ -150,7 +148,7 @@ Channel mapping: `motionAlarm id="N"` drives `devices[N-1]`, so device order in 
 `rtsp://user:pass@host:port/path?query` is split into:
 
 - **Proxy target**: `host:port` (the peer for TCP passthrough);
-- **StreamUri return value**: `rtsp://<advertise>:<proxy port>/path?query` — **credentials do not appear in the StreamUri**; RTSP authentication is done end-to-end between the client and the real camera (the camera credentials entered in the client = the real camera's credentials);
+- `GetStreamUri` returns `rtsp://<advertise>:<proxy port>/path?query` without the username or password. By default the camera authenticates clients. With `repacketize` enabled, the proxy serves configured streams only and checks client credentials against the stream URL. FFmpeg uses that URL to pull the stream.
 - **Proxy port allocation for multiple streams**: streams sharing the same `host:port` as the primary stream share `ports.rtsp`; streams with another common upstream explicitly reuse one `proxy_port` (one listening port per distinct upstream). A port cannot be assigned to two upstreams, and the validator also checks global conflicts across soap/rtsp/proxy/web ports.
 
 The YAML parser accepts exactly one document. Null device/stream entries, unknown fields, extra `---` documents, and trailing YAML content are rejected.

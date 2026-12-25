@@ -1,0 +1,216 @@
+package rtspproxy
+
+import (
+	"bytes"
+	"context"
+	"net"
+	"os/exec"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/bluenviron/gortsplib/v5"
+	"github.com/bluenviron/gortsplib/v5/pkg/base"
+	"github.com/bluenviron/gortsplib/v5/pkg/description"
+	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
+	"github.com/pion/rtp"
+)
+
+func startRelay(t *testing.T, sources ...string) string {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- ServeFFmpeg(ctx, ln, sources) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != context.Canceled {
+				t.Errorf("relay stopped: %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Error("relay failed to shut down")
+		}
+	})
+	return "rtsp://" + ln.Addr().String()
+}
+
+func describe(t *testing.T, raw string, want base.StatusCode) (*gortsplib.Client, *description.Session) {
+	t.Helper()
+	u, err := base.ParseURL(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &gortsplib.Client{Scheme: u.Scheme, Host: u.Host, Protocol: new(gortsplib.ProtocolTCP)}
+	if err := client.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	desc, res, err := client.Describe(u)
+	if res == nil || res.StatusCode != want || (want == base.StatusOK && err != nil) {
+		t.Fatalf("DESCRIBE status = %v, err %v, want %d", res, err, want)
+	}
+	return client, desc
+}
+
+func TestFFmpegRejectsUnknownAndUnauthenticatedSources(t *testing.T) {
+	addr := startRelay(t, "rtsp://user:password@127.0.0.1:1/video?profile=1")
+	describe(t, addr+"/video?profile=2", base.StatusNotFound)
+	describe(t, addr+"/video?profile=1", base.StatusUnauthorized)
+}
+
+type testCamera struct {
+	stream *gortsplib.ServerStream
+	plays  atomic.Int32
+	conns  atomic.Int32
+}
+
+func (h *testCamera) OnConnOpen(*gortsplib.ServerHandlerOnConnOpenCtx)   { h.conns.Add(1) }
+func (h *testCamera) OnConnClose(*gortsplib.ServerHandlerOnConnCloseCtx) { h.conns.Add(-1) }
+func (h *testCamera) OnDescribe(c *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
+	if c.Path != "/video" || c.Query != "profile=1" {
+		return &base.Response{StatusCode: base.StatusNotFound}, nil, nil
+	}
+	return &base.Response{StatusCode: base.StatusOK}, h.stream, nil
+}
+func (h *testCamera) OnSetup(*gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
+	return &base.Response{StatusCode: base.StatusOK}, h.stream, nil
+}
+func (h *testCamera) OnPlay(*gortsplib.ServerHandlerOnPlayCtx) (*base.Response, error) {
+	h.plays.Add(1)
+	return &base.Response{StatusCode: base.StatusOK}, nil
+}
+
+// Serve a synthetic keyframe in RTP packets larger than the relay's target.
+func startCamera(t *testing.T) (*testCamera, string, []byte) {
+	t.Helper()
+	raw, err := exec.CommandContext(t.Context(), "ffmpeg", "-loglevel", "error",
+		"-f", "lavfi", "-i", "testsrc2=size=320x240:rate=10", "-frames:v", "1",
+		"-c:v", "libx264", "-threads", "1", "-f", "h264", "-").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var frame h264.AnnexB
+	if err := frame.Unmarshal(raw); err != nil {
+		t.Fatal(err)
+	}
+	video := &format.H264{PayloadTyp: 96, PacketizationMode: 1}
+	var idr []byte
+	for _, nalu := range frame {
+		switch nalu[0] & 31 {
+		case 7:
+			video.SPS = nalu
+		case 8:
+			video.PPS = nalu
+		case 5:
+			idr = nalu
+		}
+	}
+	if len(idr) < 1500 {
+		t.Fatal("expected a large synthetic IDR")
+	}
+	media := &description.Media{Type: description.MediaTypeVideo, Formats: []format.Format{video}}
+	camera := &testCamera{}
+	upstream := &gortsplib.Server{Handler: camera, RTSPAddress: "127.0.0.1:0"}
+	camera.stream = &gortsplib.ServerStream{Server: upstream, Desc: &description.Session{Medias: []*description.Media{media}}}
+	if err := upstream.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(upstream.Close)
+	if err := camera.stream.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(camera.stream.Close)
+	enc, err := video.CreateEncoder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	t.Cleanup(func() { cancel(); <-done })
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer tick.Stop()
+		var ts uint32
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				packets, err := enc.Encode(frame)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				for _, p := range packets {
+					p.Timestamp = ts
+					if err := camera.stream.WritePacketRTP(media, p); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+				ts += 9000
+			}
+		}
+	}()
+	return camera, "rtsp://" + upstream.NetListener().Addr().String(), idr
+}
+
+func TestFFmpegStreamCopy(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("requires ffmpeg")
+	}
+	camera, upstream, idr := startCamera(t)
+	const path = "/video?profile=1"
+	addr := startRelay(t, upstream+path)
+	client, desc := describe(t, addr+path, base.StatusOK)
+	other, _ := describe(t, addr+path, base.StatusOK)
+	if camera.plays.Load() != 1 {
+		t.Fatal("two readers did not share a single FFmpeg process")
+	}
+	other.Close()
+	if err := client.SetupAll(desc.BaseURL, desc.Medias); err != nil {
+		t.Fatal(err)
+	}
+	decoder, err := desc.Medias[0].Formats[0].(*format.H264).CreateDecoder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan struct{}, 1)
+	client.OnPacketRTPAny(func(_ *description.Media, _ format.Format, p *rtp.Packet) {
+		if p.MarshalSize() > 1200 {
+			t.Errorf("FFmpeg sent %d-byte RTP packet", p.MarshalSize())
+		}
+		nalus, _ := decoder.Decode(p)
+		for _, nalu := range nalus {
+			if bytes.Equal(nalu, idr) {
+				select {
+				case got <- struct{}{}:
+				default:
+				}
+			}
+		}
+	})
+	if _, err := client.Play(nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-got:
+	case <-time.After(4 * time.Second):
+		t.Fatal("missing original IDR")
+	}
+	client.Close()
+	deadline := time.Now().Add(3 * time.Second)
+	for camera.conns.Load() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("FFmpeg still connected after last reader left")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

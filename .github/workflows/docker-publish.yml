@@ -47,6 +47,15 @@ jobs:
 
       - run: go vet ./...
 
+      - name: Provide FFmpeg for RTSP integration tests
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+          ffmpeg -version
+          ffprobe -version
+
       - run: go test -race -count=1 ./...
 
       - name: Check Go dependencies for known vulnerabilities

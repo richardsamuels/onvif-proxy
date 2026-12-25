@@ -22,8 +22,8 @@ Go 编写的 RTSP → ONVIF 虚拟设备代理:把任意 RTSP 流包装成 ONVIF
 
 - **规范优先**:任何 SOAP 响应(含错误)必须是格式合法的 SOAP 1.2 报文。未实现方法返回 `ter:ActionNotSupported` Fault,禁止裸 500 —— 这是本项目区别于上游(daniela-hase/onvif-server 及 p10tyr fork)的立项原因。
 - `GetSystemDateAndTime` 永远免认证(ONVIF Core Spec 要求)。
-- 依赖最小化:第三方库仅 `gopkg.in/yaml.v3` 与 `github.com/modelcontextprotocol/go-sdk`(后者仅用于 `/mcp` 端点,见 `docs/07-mcp.md`;不得因此引入其他直接依赖);UUID/MAC 用 `crypto/rand` 自造;SOAP 用手写 XML 模板 + `encoding/xml` token 流解析。
-- 视频路径零转码:RTSP 走 TCP 透传;ffmpeg 只用于快照和 UI 预览,且通过 `exec.Command` 参数传递(无 shell)。
+- 依赖最小化：使用 yaml.v3 解析配置，官方 MCP SDK 实现 /mcp，gortsplib 及其 RTP 库仅用于重新分包模式的 RTSP 服务。UUID/MAC 使用 crypto/rand，SOAP 使用 XML 模板和 encoding/xml。
+- 视频路径零转码：默认 TCP 透传。启用 repacketize 时使用 FFmpeg 流复制。快照和 UI 预览也使用 FFmpeg。调用时直接传参，不经过 shell。
 - uuid/mac 首次生成后写回 config.yaml 持久化,保证设备身份稳定。
 
 ## 常用命令
@@ -32,7 +32,7 @@ Go 编写的 RTSP → ONVIF 虚拟设备代理:把任意 RTSP 流包装成 ONVIF
 go build ./...                 # 构建
 go test ./...                  # 测试
 go vet ./...                   # 静态检查
-go run ./cmd/onvif-proxy -config config.yaml   # 本地运行(快照/预览需 PATH 有 ffmpeg)
+go run ./cmd/onvif-proxy -config config.yaml   # 本地运行(快照/预览/重新分包需 PATH 有 ffmpeg)
 ```
 
 ## 验收方式

@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/url"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -184,16 +186,46 @@ func (m *remux) run(ctx context.Context, source string) error {
 		return err
 	}
 	dst := "rtsp://" + in.NetListener().Addr().String() + m.token
-	err := exec.CommandContext(ctx, "ffmpeg",
+	cmd := exec.CommandContext(ctx, "ffmpeg",
 		"-nostdin", "-loglevel", "error",
 		"-rtsp_transport", "tcp", "-timeout", "10000000",
 		"-analyzeduration", "1000000", "-i", source,
 		"-map", "0:v:0", "-map", "0:a?", "-c", "copy",
 		"-f", "rtsp", "-rtsp_transport", "tcp", "-pkt_size", "1200", dst,
-	).Run()
+	)
+	// Output retains a bounded excerpt of stderr on failure. FFmpeg sends
+	// media to the loopback publisher and writes nothing to stdout.
+	_, err := cmd.Output()
 	in.Close()
 	if m.stream != nil {
 		m.stream.Close()
+	}
+	return remuxError(err)
+}
+
+// FFmpeg diagnostics may contain camera credentials and the loopback token.
+// Emit only known method names, numeric statuses and fixed messages.
+var rtspFailure = regexp.MustCompile(`(?i)method (OPTIONS|DESCRIBE|SETUP|PLAY|ANNOUNCE|RECORD|TEARDOWN) failed: ([45][0-9]{2})\b`)
+
+func remuxError(err error) error {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return err
+	}
+	diagnostic := string(exit.Stderr)
+	exit.Stderr = nil
+	if match := rtspFailure.FindStringSubmatch(diagnostic); match != nil {
+		return fmt.Errorf("RTSP %s returned %s: %w", strings.ToUpper(match[1]), match[2], err)
+	}
+	for _, reason := range []string{
+		"401 Unauthorized", "403 Forbidden", "404 Not Found", "461 Unsupported Transport",
+		"Connection refused", "Connection timed out", "No route to host",
+		"Invalid data found when processing input", "Option not found", "Unrecognized option",
+		"matches no streams", "Could not write header", "Broken pipe",
+	} {
+		if strings.Contains(diagnostic, reason) {
+			return fmt.Errorf("%s: %w", reason, err)
+		}
 	}
 	return err
 }

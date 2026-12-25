@@ -3,8 +3,11 @@ package rtspproxy
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"os/exec"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -212,5 +215,48 @@ func TestFFmpegStreamCopy(t *testing.T) {
 			t.Fatal("FFmpeg still connected after last reader left")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestRemuxDiagnostics(t *testing.T) {
+	for _, tc := range []struct{ stderr, want string }{
+		{"rtsp://user:secret@host/path?token=secret: method DESCRIBE failed: 401 Unauthorized", "RTSP DESCRIBE returned 401: "},
+		{"method ANNOUNCE failed: 403 secret", "RTSP ANNOUNCE returned 403: "},
+		{"rtsp://user:secret@host: Connection refused", "Connection refused: "},
+		{"unknown error including secret", ""},
+	} {
+		err := &exec.ExitError{Stderr: []byte(tc.stderr)}
+		got := remuxError(err)
+		if got.Error() != tc.want+err.Error() || len(err.Stderr) > 0 {
+			t.Errorf("unexpected diagnostic: %v", got)
+		}
+	}
+}
+
+type rejectCamera struct{ status base.StatusCode }
+
+func (h rejectCamera) OnDescribe(*gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
+	return &base.Response{StatusCode: h.status}, nil, nil
+}
+
+func TestFFmpegUpstreamFailure(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("requires ffmpeg")
+	}
+	for _, status := range []base.StatusCode{base.StatusUnauthorized, base.StatusNotFound} {
+		upstream := &gortsplib.Server{Handler: rejectCamera{status}, RTSPAddress: "127.0.0.1:0"}
+		if err := upstream.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(upstream.Close)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		job := remux{token: "/private"}
+		err := job.run(ctx, "rtsp://"+upstream.NetListener().Addr().String()+"/chID=12&streamType=main&linkType=tcp")
+		cancel()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || !strings.Contains(err.Error(), fmt.Sprintf("DESCRIBE returned %d", status)) {
+			t.Fatalf("status %d: %v", status, err)
+		}
+		t.Log(err)
 	}
 }

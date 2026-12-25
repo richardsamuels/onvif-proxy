@@ -118,6 +118,14 @@ type Ports struct {
 	RTSP int `yaml:"rtsp"`
 }
 
+// HardwareName keeps the discovery and SOAP hardware scopes consistent.
+func (d *Device) HardwareName() string {
+	if d.Info.Model != "" {
+		return d.Info.Model
+	}
+	return d.Name
+}
+
 type Info struct {
 	Manufacturer string `yaml:"manufacturer"`
 	Model        string `yaml:"model"`

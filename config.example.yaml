@@ -45,8 +45,9 @@ devices:
       soap: 8081   # ONVIF SOAP endpoint (+ /onvif/snapshot)
       rtsp: 8554   # RTSP passthrough proxy
     info:
-      manufacturer: "OnvifProxy"
-      model: "VirtualCam"
+      # Leave both blank to use the camera name during Protect adoption.
+      manufacturer: ""
+      model: ""
       firmware: "1.0.0"
     # Uncomment to require WSSE auth on the ONVIF endpoints:
     # auth:

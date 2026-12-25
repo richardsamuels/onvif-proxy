@@ -324,3 +324,51 @@ func TestUnknownMediaMethodFault(t *testing.T) {
 		t.Errorf("missing ActionNotSupported:\n%s", rec.Body)
 	}
 }
+
+func TestAdoptionIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		info                config.Info
+		manufacturer, model string
+	}{
+		{"Front Door Camera", config.Info{Firmware: "2.0"}, "Front", "Door Camera"},
+		{"Garage", config.Info{}, "", "Garage"},
+		{"北门", config.Info{}, "", "北门"},
+		{"A&B <Driveway>", config.Info{}, "A&B", "<Driveway>"},
+		{"Garden", config.Info{Manufacturer: "Acme", Model: "X1"}, "Acme", "X1"},
+		{"Hall", config.Info{Manufacturer: "Acme"}, "Acme", "Virtual-Camera"},
+		{"Porch", config.Info{Model: "X2"}, "ONVIF-Proxy", "X2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testServer(t)
+			s.dev.Name = tc.name
+			s.dev.Info = tc.info
+			rec := post(t, s, "/onvif/device_service", soapEnv(wsseHeader("admin", "secret"), "<tds:GetDeviceInformation/>"))
+			var env struct {
+				Identity struct {
+					Manufacturer, Model, SerialNumber, HardwareId string
+				} `xml:"Body>GetDeviceInformationResponse"`
+			}
+			if err := xml.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+				t.Fatal(err)
+			}
+			id := env.Identity
+			if id.Manufacturer != tc.manufacturer || id.Model != tc.model || id.SerialNumber != s.dev.Serial || id.HardwareId != s.dev.UUID {
+				t.Fatalf("unexpected identity %+v", id)
+			}
+			if tc.info.Manufacturer == "" && tc.info.Model == "" && strings.TrimSpace(id.Manufacturer+" "+id.Model) != tc.name {
+				t.Fatal("adoption name differs from configured name")
+			}
+		})
+	}
+}
+
+func TestDefaultHardwareScope(t *testing.T) {
+	s := testServer(t)
+	s.dev.Info = config.Info{}
+	for _, scope := range []string{"name", "hardware"} {
+		if !strings.Contains(s.scopes(), "onvif://www.onvif.org/"+scope+"/Front%20Door<") {
+			t.Errorf("missing %s scope for full camera name", scope)
+		}
+	}
+}

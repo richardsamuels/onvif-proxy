@@ -427,7 +427,7 @@ func (m *manager) discoveryDevicesFor(cfg *config.Config, advertiseIP string) []
 		out = append(out, discovery.Device{
 			UUID:     d.UUID,
 			Name:     d.Name,
-			Hardware: d.Info.Model,
+			Hardware: d.HardwareName(),
 			XAddr:    fmt.Sprintf("http://%s:%d/onvif/device_service", advertiseIP, d.Ports.SOAP),
 		})
 	}

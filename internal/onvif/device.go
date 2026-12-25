@@ -135,9 +135,10 @@ func deviceServiceCapabilities() string {
 }
 
 func (s *Server) deviceInformation() string {
+	manufacturer, model := s.deviceIdentity()
 	return "<tds:GetDeviceInformationResponse>" +
-		"<tds:Manufacturer>" + soap.XMLEscape(s.manufacturer()) + "</tds:Manufacturer>" +
-		"<tds:Model>" + soap.XMLEscape(s.model()) + "</tds:Model>" +
+		"<tds:Manufacturer>" + soap.XMLEscape(manufacturer) + "</tds:Manufacturer>" +
+		"<tds:Model>" + soap.XMLEscape(model) + "</tds:Model>" +
 		"<tds:FirmwareVersion>" + soap.XMLEscape(s.firmware()) + "</tds:FirmwareVersion>" +
 		"<tds:SerialNumber>" + soap.XMLEscape(s.dev.Serial) + "</tds:SerialNumber>" +
 		"<tds:HardwareId>" + soap.XMLEscape(s.dev.UUID) + "</tds:HardwareId>" +
@@ -150,7 +151,7 @@ func (s *Server) scopes() string {
 		"onvif://www.onvif.org/type/Network_Video_Transmitter",
 		"onvif://www.onvif.org/Profile/Streaming",
 		"onvif://www.onvif.org/name/" + url.PathEscape(s.dev.Name),
-		"onvif://www.onvif.org/hardware/" + url.PathEscape(s.model()),
+		"onvif://www.onvif.org/hardware/" + url.PathEscape(s.dev.HardwareName()),
 		"onvif://www.onvif.org/location/",
 	}
 	var b strings.Builder

@@ -50,8 +50,9 @@ devices:
       rtsp: 8554                 # RTSP passthrough proxy port
 
     info:                        # GetDeviceInformation fields, all optional
-      manufacturer: "OnvifProxy"
-      model: "VirtualCam"
+      # Leave both blank to use the camera name during Protect adoption.
+      manufacturer: ""
+      model: ""
       firmware: "1.0.0"
 
     auth:                        # ONVIF WSSE auth; the whole block can be omitted (omitted = no auth required)
@@ -131,6 +132,7 @@ Channel mapping: `motionAlarm id="N"` drives `devices[N-1]`, so device order in 
 |------|:---:|------|
 | `name` | ✅ | Non-empty; URL-encoded when entering the scope |
 | `uuid` / `mac` / `serial` | — | Generated and **written back to the file** if empty; uuid must be a valid UUID, mac must be a 6-byte MAC-48 address |
+| `info.manufacturer` / `info.model` | — | UniFi Protect combines these fields during adoption. Leave both blank to use `name`. The proxy splits the name at the first space or uses a single word as the model. Remove `OnvifProxy` and `VirtualCam` if you copied them from an older example. |
 | `repacketize` | `false` | Split oversized H.264 RTP packets without transcoding. Applies to all streams on this camera using RTSP/TCP with a unique payload type and `packetization-mode=1`. The 1,200-byte limit includes the RTP header. UDP, audio, other codecs and RTCP pass through unchanged. |
 | `ports.soap` / `ports.rtsp` | ✅ | 1-65535; **no conflicts across all devices plus the web port** (validation failure rejects load/save) |
 | `streams[]` | ✅ | At least 1 entry; each → one ONVIF Profile. `name` must be unique within the device (lowercase letters/digits/underscore, used in tokens: `profile_<name>` / `vec_<name>`); the first entry is the primary stream |

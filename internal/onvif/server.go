@@ -10,6 +10,7 @@
 package onvif
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -277,18 +278,20 @@ func (s *Server) snapshotAuthorized(r *http.Request) bool {
 
 // ---- info defaults --------------------------------------------------------
 
-func (s *Server) manufacturer() string {
-	if s.dev.Info.Manufacturer != "" {
-		return s.dev.Info.Manufacturer
+// Protect joins the manufacturer and model when assigning an adoption name.
+// Split only the default identity so clients that require both fields get
+// both for multiword names. Keep a single word intact in the model.
+func (s *Server) deviceIdentity() (manufacturer, model string) {
+	manufacturer, model = s.dev.Info.Manufacturer, s.dev.Info.Model
+	if manufacturer != "" || model != "" {
+		// Preserve the previous defaults for partially customized identities.
+		return cmp.Or(manufacturer, "ONVIF-Proxy"), cmp.Or(model, "Virtual-Camera")
 	}
-	return "ONVIF-Proxy"
-}
-
-func (s *Server) model() string {
-	if s.dev.Info.Model != "" {
-		return s.dev.Info.Model
+	name := strings.TrimSpace(s.dev.Name)
+	if first, rest, ok := strings.Cut(name, " "); ok {
+		return first, rest
 	}
-	return "Virtual-Camera"
+	return "", name
 }
 
 func (s *Server) firmware() string {

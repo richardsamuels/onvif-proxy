@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"github.com/bluenviron/gortsplib/v5"
+	"github.com/bluenviron/gortsplib/v5/pkg/auth"
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/bluenviron/gortsplib/v5/pkg/liberrors"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/pion/rtp"
 )
@@ -76,12 +78,18 @@ type testCamera struct {
 func (h *testCamera) OnConnOpen(*gortsplib.ServerHandlerOnConnOpenCtx)   { h.conns.Add(1) }
 func (h *testCamera) OnConnClose(*gortsplib.ServerHandlerOnConnCloseCtx) { h.conns.Add(-1) }
 func (h *testCamera) OnDescribe(c *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
+	if !c.Conn.VerifyCredentials(c.Request, "viewer", "testpass") {
+		return &base.Response{StatusCode: base.StatusUnauthorized}, nil, liberrors.ErrServerAuth{}
+	}
 	if c.Path != "/video" || c.Query != "profile=1" {
 		return &base.Response{StatusCode: base.StatusNotFound}, nil, nil
 	}
 	return &base.Response{StatusCode: base.StatusOK}, h.stream, nil
 }
-func (h *testCamera) OnSetup(*gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
+func (h *testCamera) OnSetup(c *gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
+	if !c.Conn.VerifyCredentials(c.Request, "viewer", "testpass") {
+		return &base.Response{StatusCode: base.StatusUnauthorized}, nil, liberrors.ErrServerAuth{}
+	}
 	return &base.Response{StatusCode: base.StatusOK}, h.stream, nil
 }
 func (h *testCamera) OnPlay(*gortsplib.ServerHandlerOnPlayCtx) (*base.Response, error) {
@@ -119,7 +127,10 @@ func startCamera(t *testing.T) (*testCamera, string, []byte) {
 	}
 	media := &description.Media{Type: description.MediaTypeVideo, Formats: []format.Format{video}}
 	camera := &testCamera{}
-	upstream := &gortsplib.Server{Handler: camera, RTSPAddress: "127.0.0.1:0"}
+	upstream := &gortsplib.Server{
+		Handler: camera, RTSPAddress: "127.0.0.1:0",
+		AuthMethods: []auth.Method{auth.MethodDigestMD5},
+	}
 	camera.stream = &gortsplib.ServerStream{Server: upstream, Desc: &description.Session{Medias: []*description.Media{media}}}
 	if err := upstream.Start(); err != nil {
 		t.Fatal(err)
@@ -171,13 +182,18 @@ func TestFFmpegStreamCopy(t *testing.T) {
 	}
 	camera, upstream, idr := startCamera(t)
 	const path = "/video?profile=1"
-	addr := startRelay(t, upstream+path)
-	client, desc := describe(t, addr+path, base.StatusOK)
-	other, _ := describe(t, addr+path, base.StatusOK)
+	addr := startRelay(t, viewerURL(upstream+path))
+	client, desc := describe(t, viewerURL(addr+path), base.StatusOK)
+	other, _ := describe(t, viewerURL(addr+path), base.StatusOK)
 	if camera.plays.Load() != 1 {
 		t.Fatal("two readers did not share a single FFmpeg process")
 	}
 	other.Close()
+	checkStreamCopy(t, camera, client, desc, idr)
+}
+
+func checkStreamCopy(t *testing.T, camera *testCamera, client *gortsplib.Client, desc *description.Session, idr []byte) {
+	t.Helper()
 	if err := client.SetupAll(desc.BaseURL, desc.Medias); err != nil {
 		t.Fatal(err)
 	}

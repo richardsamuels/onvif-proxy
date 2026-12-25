@@ -22,7 +22,7 @@ import (
 	"github.com/pion/rtp"
 )
 
-func startRelay(t *testing.T, sources ...string) string {
+func startRelay(t *testing.T, stripSEI bool, sources ...string) string {
 	t.Helper()
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -30,7 +30,7 @@ func startRelay(t *testing.T, sources ...string) string {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- ServeFFmpeg(ctx, ln, sources) }()
+	go func() { done <- ServeFFmpeg(ctx, ln, sources, stripSEI) }()
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -64,7 +64,7 @@ func describe(t *testing.T, raw string, want base.StatusCode) (*gortsplib.Client
 }
 
 func TestFFmpegRejectsUnknownAndUnauthenticatedSources(t *testing.T) {
-	addr := startRelay(t, "rtsp://user:password@127.0.0.1:1/video?profile=1")
+	addr := startRelay(t, false, "rtsp://user:password@127.0.0.1:1/video?profile=1")
 	describe(t, addr+"/video?profile=2", base.StatusNotFound)
 	describe(t, addr+"/video?profile=1", base.StatusUnauthorized)
 }
@@ -97,7 +97,8 @@ func (h *testCamera) OnPlay(*gortsplib.ServerHandlerOnPlayCtx) (*base.Response, 
 	return &base.Response{StatusCode: base.StatusOK}, nil
 }
 
-// Serve a synthetic keyframe in RTP packets larger than the relay's target.
+var cameraSEI = []byte{6, 229, 1, 42, 0x80}
+
 func startCamera(t *testing.T, method auth.Method) (*testCamera, string, []byte) {
 	t.Helper()
 	raw, err := exec.CommandContext(t.Context(), "ffmpeg", "-loglevel", "error",
@@ -125,6 +126,8 @@ func startCamera(t *testing.T, method auth.Method) (*testCamera, string, []byte)
 	if len(idr) < 1500 {
 		t.Fatal("expected a large synthetic IDR")
 	}
+	// Match the camera's SPS, PPS, SEI (payload type 229), IDR sequence.
+	frame = h264.AnnexB{video.SPS, video.PPS, cameraSEI, idr}
 	media := &description.Media{Type: description.MediaTypeVideo, Formats: []format.Format{video}}
 	camera := &testCamera{}
 	upstream := &gortsplib.Server{
@@ -182,7 +185,7 @@ func TestFFmpegStreamCopy(t *testing.T) {
 	}
 	camera, upstream, idr := startCamera(t, auth.MethodDigestMD5)
 	const path = "/video?profile=1"
-	addr := startRelay(t, viewerURL(upstream+path))
+	addr := startRelay(t, false, viewerURL(upstream+path))
 	client, desc := describe(t, viewerURL(addr+path), base.StatusOK)
 	other, _ := describe(t, viewerURL(addr+path), base.StatusOK)
 	if camera.plays.Load() != 1 {
@@ -192,12 +195,23 @@ func TestFFmpegStreamCopy(t *testing.T) {
 	checkStreamCopy(t, camera, client, desc, idr)
 }
 
-func checkStreamCopy(t *testing.T, camera *testCamera, client *gortsplib.Client, desc *description.Session, idr []byte) {
-	t.Helper()
-	checkPlayback(t, camera, client, desc, idr, true)
+func TestStripSEIWithConfiguredLogin(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("requires ffmpeg")
+	}
+	camera, upstream, idr := startCamera(t, auth.MethodDigestMD5)
+	const path = "/video?profile=1"
+	addr := startRelay(t, true, viewerURL(upstream+path))
+	client, desc := describe(t, viewerURL(addr+path), base.StatusOK)
+	checkPlayback(t, camera, client, desc, idr, true, true)
 }
 
-func checkPlayback(t *testing.T, camera *testCamera, client *gortsplib.Client, desc *description.Session, idr []byte, remux bool) {
+func checkStreamCopy(t *testing.T, camera *testCamera, client *gortsplib.Client, desc *description.Session, idr []byte) {
+	t.Helper()
+	checkPlayback(t, camera, client, desc, idr, true, false)
+}
+
+func checkPlayback(t *testing.T, camera *testCamera, client *gortsplib.Client, desc *description.Session, idr []byte, remux, stripSEI bool) {
 	t.Helper()
 	if err := client.SetupAll(desc.BaseURL, desc.Medias); err != nil {
 		t.Fatal(err)
@@ -216,8 +230,20 @@ func checkPlayback(t *testing.T, camera *testCamera, client *gortsplib.Client, d
 			t.Errorf("FFmpeg sent %d-byte RTP packet", p.MarshalSize())
 		}
 		nalus, _ := decoder.Decode(p)
+		var sps, pps, sei bool
 		for _, nalu := range nalus {
-			if bytes.Equal(nalu, idr) {
+			switch nalu[0] & 31 {
+			case 7:
+				sps = true
+			case 8:
+				pps = true
+			case 6:
+				if stripSEI {
+					t.Error("SEI survived filtering")
+				}
+				sei = bytes.Equal(nalu, cameraSEI)
+			}
+			if bytes.Equal(nalu, idr) && sps && pps && sei != stripSEI {
 				select {
 				case got <- struct{}{}:
 				default:
@@ -234,7 +260,7 @@ func checkPlayback(t *testing.T, camera *testCamera, client *gortsplib.Client, d
 			t.Fatal("passthrough changed the camera packet sizes")
 		}
 	case <-time.After(4 * time.Second):
-		t.Fatal("missing original IDR")
+		t.Fatal("missing SPS, PPS, expected SEI state or original IDR")
 	}
 	client.Close()
 	deadline := time.Now().Add(3 * time.Second)
@@ -280,7 +306,7 @@ func TestFFmpegUpstreamFailure(t *testing.T) {
 		t.Cleanup(upstream.Close)
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		job := remux{token: "/private"}
-		err := job.run(ctx, "rtsp://"+upstream.NetListener().Addr().String()+"/chID=12&streamType=main&linkType=tcp")
+		err := job.run(ctx, "rtsp://"+upstream.NetListener().Addr().String()+"/chID=12&streamType=main&linkType=tcp", false)
 		cancel()
 		var exit *exec.ExitError
 		// Some FFmpeg builds report only the server status at loglevel error.

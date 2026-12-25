@@ -512,19 +512,24 @@ func TestDeleteDeviceSuccess(t *testing.T) {
 	}
 }
 
-func TestDeviceRepacketize(t *testing.T) {
+func TestDeviceFFmpegOptions(t *testing.T) {
 	b := newTestBackend(t)
 	s := New(config.WebConfig{Port: 8080}, b)
-	if b.devices[0].Device.Repacketize {
-		t.Fatal("repacketization enabled by default")
+	if b.devices[0].Device.UsesFFmpeg() {
+		t.Fatal("FFmpeg enabled by default")
 	}
+	bothH264 := strings.Replace(editDeviceBody, `"jpeg"`, `"h264"`, 1)
 	for _, tc := range []struct {
-		field string
-		want  bool
+		field                 string
+		repacketize, stripSEI bool
 	}{
-		{`"repacketize": true,`, true}, {"", true}, {`"repacketize": false,`, false},
+		{`"strip_sei": true,`, false, true},
+		{`"repacketize": true,`, true, true},
+		{"", true, true},
+		{`"strip_sei": false,`, true, false},
+		{`"repacketize": false,`, false, false},
 	} {
-		body := strings.Replace(editDeviceBody, "{", "{"+tc.field, 1)
+		body := strings.Replace(bothH264, "{", "{"+tc.field, 1)
 		rec := do(s, httptest.NewRequest(http.MethodPut, "/api/devices/"+b.devices[0].Device.UUID, strings.NewReader(body)))
 		if rec.Code != 200 {
 			t.Fatal(rec.Body.String())
@@ -535,8 +540,9 @@ func TestDeviceRepacketize(t *testing.T) {
 		}
 		b.yaml = b.applied
 		b.devices[0].Device = cfg.Devices[0]
-		if got := s.deviceViews()[0].Repacketize; got != tc.want {
-			t.Fatalf("edit %q gave repacketize=%v", tc.field, got)
+		got := s.deviceViews()[0]
+		if got.Repacketize != tc.repacketize || got.StripSEI != tc.stripSEI {
+			t.Fatalf("edit %q gave repacketize=%v strip_sei=%v", tc.field, got.Repacketize, got.StripSEI)
 		}
 	}
 }

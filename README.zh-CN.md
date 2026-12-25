@@ -17,6 +17,7 @@
 - **WS-Discovery** —— UDP 3702 组播发现,Hello / Bye / ProbeMatches 齐全,客户端可自动发现虚拟设备。
 - **TVT / ENS NVR 移动侦测事件** —— 可选的内置报警服务器接收 NVR 推送的 XML `SendAlarmStatus`(NVR 无法推送时也可每秒轮询其 `GetAlarmStatus`),把 `motionAlarm id=N` 转为第 N 台虚拟设备上的 ONVIF PullPoint 移动事件(`tns1:RuleEngine/CellMotionDetector/Motion`、`tns1:VideoSource/MotionAlarm`),见 [docs/08-alarm-server.zh-CN.md](docs/08-alarm-server.zh-CN.md)。
 - **零转码 RTSP 代理** —— 默认使用 TCP 透传。可为单台摄像头启用 [`repacketize`](docs/03-config.zh-CN.md)，让 FFmpeg 通过 RTSP/TCP 重新封装音视频流，每个 RTP 包最大 1200 字节。
+- **可选 SEI 过滤** —— 在摄像头配置中设置 `strip_sei: true`，FFmpeg 将移除所有 H.264 SEI 元数据（包括字幕），无需转码。默认关闭。
 - **Web UI** —— 除 YAML 配置文件外,内嵌小型 Web 后端:在线编辑配置、RTSP 连通性探测(原生 RTSP 客户端,支持 Digest/Basic 认证与 SDP 解析)、抓取快照、MJPEG 实时预览、对虚拟设备本身做 ONVIF 自检。
 - **事务式热重载** —— 配置变更会先完成校验和 listener 预留再提交;绑定或落盘失败会恢复旧运行态,旧配置文件保持不变。
 - **Docker 优先部署** —— 多阶段构建,镜像内置 ffmpeg;提供 macvlan compose 示例,每台虚拟设备可在局域网拿到独立 IP/MAC。

@@ -102,6 +102,7 @@ func (a AlarmConfig) Hold() int {
 
 type Device struct {
 	Repacketize bool      `yaml:"repacketize,omitempty"`
+	StripSEI    bool      `yaml:"strip_sei,omitempty"`
 	Name        string    `yaml:"name"`
 	UUID        string    `yaml:"uuid"`
 	MAC         string    `yaml:"mac"`
@@ -220,8 +221,11 @@ func (d *Device) ProxyPortFor(s *Stream) int {
 	return d.Ports.RTSP
 }
 
+// UsesFFmpeg selects one shared remux pipeline for either or both options.
+func (d *Device) UsesFFmpeg() bool { return d.Repacketize || d.StripSEI }
+
 // StreamURI is the public address clients can cache across changes to
-// repacketize. Only the proxy listener knows which media path is active.
+// the FFmpeg options. Only the proxy listener knows which media path is active.
 func (d *Device) StreamURI(host string, s *Stream) string {
 	return fmt.Sprintf("rtsp://%s:%d%s", host, d.ProxyPortFor(s), s.PathQuery())
 }
@@ -551,16 +555,19 @@ func (c *Config) Validate() error {
 				continue
 			}
 			s.u = u
-			if d.Repacketize {
+			if d.StripSEI && s.CodecName() != "h264" {
+				add("%s: strip_sei requires H.264 video", sid)
+			}
+			if d.UsesFFmpeg() {
 				// RTSP readers select a route before authentication. Two upstream
 				// URLs on this route would silently replace one set of credentials.
 				key := route{d.ProxyPortFor(s), strings.TrimSuffix(u.Path, "/"), u.RawQuery}
 				if configured, ok := configuredAuth[key.port]; ok && configured != (u.User != nil) {
-					add("%s: streams sharing an RTSP port must all include credentials or all omit them when repacketize is enabled", sid)
+					add("%s: streams sharing an RTSP port must all include credentials or all omit them when repacketize or strip_sei is enabled", sid)
 				}
 				configuredAuth[key.port] = u.User != nil
 				if other := sources[key]; other != nil && other.RTSP != s.RTSP {
-					add("%s: conflicting RTSP route with stream %q when repacketize is enabled", sid, other.Name)
+					add("%s: conflicting RTSP route with stream %q when repacketize or strip_sei is enabled", sid, other.Name)
 				}
 				sources[key] = s
 			}

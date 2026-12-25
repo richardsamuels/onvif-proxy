@@ -32,11 +32,12 @@ func streamRoute(path, query string) route {
 
 // ServeFFmpeg accepts readers only. FFmpeg publishes to a separate loopback
 // listener for each active source. The client cannot select an upstream URL.
-func ServeFFmpeg(ctx context.Context, ln net.Listener, sources []string) error {
+func ServeFFmpeg(ctx context.Context, ln net.Listener, sources []string, stripSEI bool) error {
 	defer ln.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	h := &readerServer{
+		stripSEI: stripSEI,
 		// Allow main and sub to reconnect together. Pace rapid retries on
 		// this camera without delaying other cameras during a restart.
 		starts:  rate.NewLimiter(rate.Every(500*time.Millisecond), 4),
@@ -94,14 +95,15 @@ func ServeFFmpeg(ctx context.Context, ln net.Listener, sources []string) error {
 }
 
 type readerServer struct {
-	starts  *rate.Limiter
-	buffers bufferPool
-	ctx     context.Context
-	server  *gortsplib.Server
-	sources map[route]*url.URL
-	mu      sync.Mutex
-	active  map[*url.URL]*remux
-	workers sync.WaitGroup
+	stripSEI bool
+	starts   *rate.Limiter
+	buffers  bufferPool
+	ctx      context.Context
+	server   *gortsplib.Server
+	sources  map[route]*url.URL
+	mu       sync.Mutex
+	active   map[*url.URL]*remux
+	workers  sync.WaitGroup
 }
 
 func (h *readerServer) OnDescribe(c *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
@@ -205,7 +207,7 @@ func (h *readerServer) run(ctx context.Context, job *remux, source string) error
 		return wait.Err()
 	}
 	cancel()
-	return job.run(ctx, source)
+	return job.run(ctx, source, h.stripSEI)
 }
 
 // Each remux owns one FFmpeg process and accepts one publisher.
@@ -222,19 +224,23 @@ type remux struct {
 	stream      *gortsplib.ServerStream
 }
 
-func (m *remux) run(ctx context.Context, source string) error {
+func (m *remux) run(ctx context.Context, source string, stripSEI bool) error {
 	in := &gortsplib.Server{Handler: m, RTSPAddress: "127.0.0.1:0"}
 	if err := in.Start(); err != nil {
 		return err
 	}
 	dst := "rtsp://" + in.NetListener().Addr().String() + m.token
-	cmd := exec.CommandContext(ctx, "ffmpeg",
+	args := []string{
 		"-nostdin", "-loglevel", "error",
 		"-rtsp_transport", "tcp", "-timeout", "10000000",
 		"-analyzeduration", "1000000", "-i", source,
 		"-map", "0:v:0", "-map", "0:a?", "-c", "copy",
-		"-f", "rtsp", "-rtsp_transport", "tcp", "-pkt_size", "1200", dst,
-	)
+	}
+	if stripSEI {
+		args = append(args, "-bsf:v", "filter_units=remove_types=6")
+	}
+	args = append(args, "-f", "rtsp", "-rtsp_transport", "tcp", "-pkt_size", "1200", dst)
+	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 	// Output retains a bounded excerpt of stderr on failure. FFmpeg sends
 	// media to the loopback publisher and writes nothing to stdout.
 	_, err := cmd.Output()

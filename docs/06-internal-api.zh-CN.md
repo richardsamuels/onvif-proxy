@@ -23,7 +23,7 @@ func WriteDefault(path string) error             // 以 0600 权限排他创建�
 func ApplyEnvOverrides(cfg *Config) ([]string, error) // ONVIF_* env 覆盖(仅内存,覆盖后重校验);返回已应用项供日志
 func DetectAdvertiseIP() string
 
-type Device struct { Repacketize bool; Name, UUID, MAC, Serial string; Ports Ports; Info Info;
+type Device struct { Repacketize, StripSEI bool; Name, UUID, MAC, Serial string; Ports Ports; Info Info;
                      Auth *Auth; Streams []*Stream; Snapshot Snapshot }
 func (d *Device) PrimaryStream() *Stream
 func (d *Device) StreamByName(name string) *Stream
@@ -169,7 +169,7 @@ func Run(ctx context.Context, listenPort int, target string) error
 func Serve(ctx context.Context, ln net.Listener, target string) error
 
 // 在预绑定的 TCP 监听器上用 FFmpeg 转发配置的流地址。
-func ServeFFmpeg(ctx context.Context, ln net.Listener, sources []string) error
+func ServeFFmpeg(ctx context.Context, ln net.Listener, sources []string, stripSEI bool) error
 ```
 
 ## internal/rtsp(原生 RTSP 探测客户端)

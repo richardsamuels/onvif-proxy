@@ -418,3 +418,22 @@ func TestRepacketizeRejectsAmbiguousRoutes(t *testing.T) {
 		t.Fatalf("distinct listener: %v", err)
 	}
 }
+
+func TestStripSEI(t *testing.T) {
+	cfg, err := Parse([]byte(validConfigYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := cfg.Devices[0]
+	if d.UsesFFmpeg() {
+		t.Fatal("default must be passthrough")
+	}
+	d.StripSEI = true
+	if !d.UsesFFmpeg() || d.Repacketize {
+		t.Fatal("strip_sei must select FFmpeg independently")
+	}
+	d.Streams[0].Codec = "jpeg"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "strip_sei requires H.264") {
+		t.Fatalf("expected incompatible codec error, got %v", err)
+	}
+}

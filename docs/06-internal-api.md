@@ -23,7 +23,7 @@ func WriteDefault(path string) error             // exclusive-create starter con
 func ApplyEnvOverrides(cfg *Config) ([]string, error) // ONVIF_* env overrides (in-memory only, re-validated after overriding); returns the applied items for logging
 func DetectAdvertiseIP() string
 
-type Device struct { Repacketize bool; Name, UUID, MAC, Serial string; Ports Ports; Info Info;
+type Device struct { Repacketize, StripSEI bool; Name, UUID, MAC, Serial string; Ports Ports; Info Info;
                      Auth *Auth; Streams []*Stream; Snapshot Snapshot }
 func (d *Device) PrimaryStream() *Stream
 func (d *Device) StreamByName(name string) *Stream
@@ -169,7 +169,7 @@ func Run(ctx context.Context, listenPort int, target string) error
 func Serve(ctx context.Context, ln net.Listener, target string) error
 
 // Serve configured stream URLs via FFmpeg on a prebound TCP listener.
-func ServeFFmpeg(ctx context.Context, ln net.Listener, sources []string) error
+func ServeFFmpeg(ctx context.Context, ln net.Listener, sources []string, stripSEI bool) error
 ```
 
 ## internal/rtsp (native RTSP probing client)

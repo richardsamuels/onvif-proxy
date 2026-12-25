@@ -129,6 +129,7 @@ devices:
 |------|:---:|------|
 | `name` | ✅ | 非空;进入 scope 时做 URL 编码 |
 | `uuid` / `mac` / `serial` | — | 空则生成后**写回文件**;uuid 须为合法 UUID,mac 须为 6 字节 MAC-48 地址 |
+| `repacketize` | `false` | 对该摄像头所有 RTSP/TCP 流中的 H.264 大包重新分包，无需转码。仅适用于载荷类型唯一且声明 `packetization-mode=1` 的流。每个 RTP 包最大 1200 字节（含 RTP 头）。UDP、音频、其他编码及 RTCP 保持不变。 |
 | `ports.soap` / `ports.rtsp` | ✅ | 1-65535;**全体设备 + web 端口两两不冲突**(校验失败拒绝加载/保存) |
 | `streams[]` | ✅ | 至少 1 条;每条 → 一个 ONVIF Profile。`name` 设备内唯一(小写字母数字/下划线,进入 token:`profile_<name>` / `vec_<name>`);第一条为主流 |
 | `streams[].rtsp` | ✅ | 必须为 `rtsp://` scheme;可含 userinfo;host、path 解析后用于代理目标与 StreamUri 路径 |

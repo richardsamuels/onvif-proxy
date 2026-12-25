@@ -118,6 +118,7 @@ export function DeviceModal({ mode, device, onClose, onSaved }: Props) {
   const t = useT();
   const [name, setName] = useState(device?.name ?? "");
   const [soapPort, setSoapPort] = useState(device ? String(device.soap_port) : "");
+  const [repacketize, setRepacketize] = useState(device?.repacketize ?? false);
   const [rtspPort, setRtspPort] = useState(device ? String(device.rtsp_port) : "");
   const [authUser, setAuthUser] = useState(device?.auth_user ?? "");
   const [authPass, setAuthPass] = useState("");
@@ -237,6 +238,7 @@ export function DeviceModal({ mode, device, onClose, onSaved }: Props) {
       name: name.trim(),
       soap_port: num(soapPort),
       rtsp_port: num(rtspPort),
+      repacketize,
       streams: streams.map((s) => ({
         name: s.name.trim(),
         rtsp: s.rtsp.trim(),
@@ -403,6 +405,11 @@ export function DeviceModal({ mode, device, onClose, onSaved }: Props) {
             <input type="number" value={rtspPort} onInput={(e) => setRtspPort(e.currentTarget.value)} />
           </div>
         </div>
+
+        <label>
+          <input type="checkbox" checked={repacketize} onChange={(e) => setRepacketize(e.currentTarget.checked)} />
+          {" "}{t.fieldRepacketize}
+        </label>
 
         <div class="inline">
           <div class="field">

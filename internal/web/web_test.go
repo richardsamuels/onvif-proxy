@@ -511,3 +511,32 @@ func TestDeleteDeviceSuccess(t *testing.T) {
 		t.Fatalf("deleted device still present:\n%s", b.applied)
 	}
 }
+
+func TestDeviceRepacketize(t *testing.T) {
+	b := newTestBackend(t)
+	s := New(config.WebConfig{Port: 8080}, b)
+	if b.devices[0].Device.Repacketize {
+		t.Fatal("repacketization enabled by default")
+	}
+	for _, tc := range []struct {
+		field string
+		want  bool
+	}{
+		{`"repacketize": true,`, true}, {"", true}, {`"repacketize": false,`, false},
+	} {
+		body := strings.Replace(editDeviceBody, "{", "{"+tc.field, 1)
+		rec := do(s, httptest.NewRequest(http.MethodPut, "/api/devices/"+b.devices[0].Device.UUID, strings.NewReader(body)))
+		if rec.Code != 200 {
+			t.Fatal(rec.Body.String())
+		}
+		cfg, err := config.Parse(b.applied)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.yaml = b.applied
+		b.devices[0].Device = cfg.Devices[0]
+		if got := s.deviceViews()[0].Repacketize; got != tc.want {
+			t.Fatalf("edit %q gave repacketize=%v", tc.field, got)
+		}
+	}
+}

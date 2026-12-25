@@ -35,15 +35,16 @@ type endpointsView struct {
 }
 
 type deviceView struct {
-	Name      string        `json:"name"`
-	UUID      string        `json:"uuid"`
-	SOAPPort  int           `json:"soap_port"`
-	RTSPPort  int           `json:"rtsp_port"`
-	Running   bool          `json:"running"`
-	Motion    bool          `json:"motion"`
-	Error     string        `json:"error,omitempty"`
-	AuthUser  string        `json:"auth_user"` // ONVIF WSSE username, "" when auth is off
-	Endpoints endpointsView `json:"endpoints"`
+	Name        string        `json:"name"`
+	UUID        string        `json:"uuid"`
+	Repacketize bool          `json:"repacketize"`
+	SOAPPort    int           `json:"soap_port"`
+	RTSPPort    int           `json:"rtsp_port"`
+	Running     bool          `json:"running"`
+	Motion      bool          `json:"motion"`
+	Error       string        `json:"error,omitempty"`
+	AuthUser    string        `json:"auth_user"` // ONVIF WSSE username, "" when auth is off
+	Endpoints   endpointsView `json:"endpoints"`
 }
 
 // handleDevices maps the runtime device snapshot to the docs/04 JSON shape.
@@ -90,14 +91,15 @@ func (s *Server) deviceViews() []deviceView {
 			authUser = dev.Auth.Username
 		}
 		out = append(out, deviceView{
-			Name:     dev.Name,
-			UUID:     dev.UUID,
-			SOAPPort: dev.Ports.SOAP,
-			RTSPPort: dev.Ports.RTSP,
-			Running:  dr.Running,
-			Motion:   dr.Motion,
-			Error:    dr.Error,
-			AuthUser: authUser,
+			Name:        dev.Name,
+			UUID:        dev.UUID,
+			Repacketize: dev.Repacketize,
+			SOAPPort:    dev.Ports.SOAP,
+			RTSPPort:    dev.Ports.RTSP,
+			Running:     dr.Running,
+			Motion:      dr.Motion,
+			Error:       dr.Error,
+			AuthUser:    authUser,
 			Endpoints: endpointsView{
 				DeviceService: fmt.Sprintf("http://%s:%d/onvif/device_service",
 					advertiseIP, dev.Ports.SOAP),
@@ -120,10 +122,11 @@ func (s *Server) deviceViews() []deviceView {
 // minimal add_device call would be rejected. A blank auth password stays legal
 // for the edit flow's "unchanged" semantics.
 type addDeviceRequest struct {
-	Name     string `json:"name"`
-	SOAPPort int    `json:"soap_port"`
-	RTSPPort int    `json:"rtsp_port"`
-	Auth     *struct {
+	Repacketize *bool  `json:"repacketize,omitempty"`
+	Name        string `json:"name"`
+	SOAPPort    int    `json:"soap_port"`
+	RTSPPort    int    `json:"rtsp_port"`
+	Auth        *struct {
 		Username string `json:"username"`
 		Password string `json:"password,omitempty"`
 	} `json:"auth,omitempty"`
@@ -183,6 +186,9 @@ func buildDevice(req addDeviceRequest) *config.Device {
 	dev := &config.Device{
 		Name:  req.Name,
 		Ports: config.Ports{SOAP: req.SOAPPort, RTSP: req.RTSPPort},
+	}
+	if req.Repacketize != nil {
+		dev.Repacketize = *req.Repacketize
 	}
 	if req.Auth != nil && req.Auth.Username != "" && req.Auth.Password != "" {
 		dev.Auth = &config.Auth{Username: req.Auth.Username, Password: req.Auth.Password}
@@ -250,20 +256,7 @@ func (s *Server) handleEditDevice(w http.ResponseWriter, r *http.Request) {
 	}
 
 	orig := cfg.Devices[idx]
-	dev := buildDevice(req)
-	dev.UUID = orig.UUID
-	dev.MAC = orig.MAC
-	dev.Serial = orig.Serial
-	dev.Info = orig.Info
-	preserveRTSPCredentials(dev, orig)
-	// The DeviceRuntime DTO exposes only the ONVIF username, never the password,
-	// so the edit form cannot round-trip it. A form that keeps a username but
-	// leaves the password blank therefore means "unchanged", not "clear": carry
-	// the original password over. Clearing the username still drops auth.
-	if dev.Auth == nil && req.Auth != nil && req.Auth.Username != "" &&
-		req.Auth.Password == "" && orig.Auth != nil {
-		dev.Auth = &config.Auth{Username: req.Auth.Username, Password: orig.Auth.Password}
-	}
+	dev := editDevice(req, orig)
 	cfg.Devices[idx] = dev
 
 	s.applyConfig(w, cfg)
@@ -381,4 +374,25 @@ func (s *Server) applyConfig(w http.ResponseWriter, cfg *config.Config) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "applied"})
+}
+
+func editDevice(req addDeviceRequest, orig *config.Device) *config.Device {
+	dev := buildDevice(req)
+	dev.UUID = orig.UUID
+	dev.MAC = orig.MAC
+	dev.Serial = orig.Serial
+	dev.Info = orig.Info
+	preserveRTSPCredentials(dev, orig)
+	// The DeviceRuntime DTO exposes only the ONVIF username, never the password,
+	// so the edit form cannot round-trip it. A form that keeps a username but
+	// leaves the password blank therefore means "unchanged", not "clear": carry
+	// the original password over. Clearing the username still drops auth.
+	if dev.Auth == nil && req.Auth != nil && req.Auth.Username != "" &&
+		req.Auth.Password == "" && orig.Auth != nil {
+		dev.Auth = &config.Auth{Username: req.Auth.Username, Password: orig.Auth.Password}
+	}
+	if req.Repacketize == nil {
+		dev.Repacketize = orig.Repacketize
+	}
+	return dev
 }

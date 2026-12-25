@@ -40,6 +40,7 @@ devices:
     uuid: ""
     mac: ""
     serial: ""
+    repacketize: false  # Split oversized H.264 RTP packets over RTSP/TCP.
     ports:
       soap: 8081   # ONVIF SOAP endpoint (+ /onvif/snapshot)
       rtsp: 8554   # RTSP passthrough proxy

@@ -261,14 +261,3 @@ func TestApplyConfigReloadsWebCredentials(t *testing.T) {
 		t.Fatal("effective web credentials were not reloaded")
 	}
 }
-
-func TestDiscoveryHardwareName(t *testing.T) {
-	cfg := &config.Config{Devices: []*config.Device{
-		{Name: "Front Door"},
-		{Name: "Garage", Info: config.Info{Model: "X1"}},
-	}}
-	devices := new(manager).discoveryDevicesFor(cfg, "192.0.2.1")
-	if devices[0].Hardware != "Front Door" || devices[1].Hardware != "X1" || devices[1].Name != "Garage" {
-		t.Fatalf("unexpected discovery identities: %+v", devices)
-	}
-}

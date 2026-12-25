@@ -325,50 +325,42 @@ func TestUnknownMediaMethodFault(t *testing.T) {
 	}
 }
 
-func TestAdoptionIdentity(t *testing.T) {
-	for _, tc := range []struct {
-		name                string
-		info                config.Info
-		manufacturer, model string
-	}{
-		{"Front Door Camera", config.Info{Firmware: "2.0"}, "Front", "Door Camera"},
-		{"Garage", config.Info{}, "", "Garage"},
-		{"北门", config.Info{}, "", "北门"},
-		{"A&B <Driveway>", config.Info{}, "A&B", "<Driveway>"},
-		{"Garden", config.Info{Manufacturer: "Acme", Model: "X1"}, "Acme", "X1"},
-		{"Hall", config.Info{Manufacturer: "Acme"}, "Acme", "Virtual-Camera"},
-		{"Porch", config.Info{Model: "X2"}, "ONVIF-Proxy", "X2"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := testServer(t)
-			s.dev.Name = tc.name
-			s.dev.Info = tc.info
-			rec := post(t, s, "/onvif/device_service", soapEnv(wsseHeader("admin", "secret"), "<tds:GetDeviceInformation/>"))
-			var env struct {
-				Identity struct {
-					Manufacturer, Model, SerialNumber, HardwareId string
-				} `xml:"Body>GetDeviceInformationResponse"`
-			}
-			if err := xml.Unmarshal(rec.Body.Bytes(), &env); err != nil {
-				t.Fatal(err)
-			}
-			id := env.Identity
-			if id.Manufacturer != tc.manufacturer || id.Model != tc.model || id.SerialNumber != s.dev.Serial || id.HardwareId != s.dev.UUID {
-				t.Fatalf("unexpected identity %+v", id)
-			}
-			if tc.info.Manufacturer == "" && tc.info.Model == "" && strings.TrimSpace(id.Manufacturer+" "+id.Model) != tc.name {
-				t.Fatal("adoption name differs from configured name")
-			}
-		})
-	}
-}
-
-func TestDefaultHardwareScope(t *testing.T) {
+func TestProtectAdoptionBySourceIP(t *testing.T) {
 	s := testServer(t)
-	s.dev.Info = config.Info{}
-	for _, scope := range []string{"name", "hardware"} {
-		if !strings.Contains(s.scopes(), "onvif://www.onvif.org/"+scope+"/Front%20Door<") {
-			t.Errorf("missing %s scope for full camera name", scope)
+	check := func(peer, manufacturer, model string) {
+		t.Helper()
+		body := soapEnv(wsseHeader("admin", "secret"), "<tds:GetDeviceInformation/>")
+		req := httptest.NewRequest(http.MethodPost, "/onvif/device_service", strings.NewReader(body))
+		req.RemoteAddr = peer
+		req.Header.Set("Content-Type", "application/soap+xml")
+		req.Header.Set("X-Forwarded-For", "192.0.2.1")
+		rec := httptest.NewRecorder()
+		s.mux.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("%s: %s", peer, rec.Body)
+		}
+		var env struct {
+			Identity struct {
+				Manufacturer, Model, FirmwareVersion, SerialNumber, HardwareId string
+			} `xml:"Body>GetDeviceInformationResponse"`
+		}
+		if err := xml.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatal(err)
+		}
+		id := env.Identity
+		if id.Manufacturer != manufacturer || id.Model != model || id.SerialNumber != s.dev.Serial || id.HardwareId != s.dev.UUID || id.FirmwareVersion != "9.9.9" {
+			t.Fatalf("%s: unexpected identity %+v", peer, id)
 		}
 	}
+	check("192.0.2.1:5000", "TestCorp", "TC-1000")
+	s.opts.UniFiProtectIPs = []string{"192.0.2.1", "192.0.2.2"}
+	check("192.0.2.1:5000", "Front", "Door")
+	check("192.0.2.10:5000", "TestCorp", "TC-1000")
+	check("unknown", "TestCorp", "TC-1000")
+	s.dev.Name = "A&B <Garage> Camera"
+	check("192.0.2.2:8888", "A&B", "<Garage> Camera")
+	s.dev.Name = "北门"
+	check("192.0.2.1:9999", "", "北门")
+	s.dev.Info.Manufacturer, s.dev.Info.Model = "", ""
+	check("192.0.2.3:5000", "ONVIF-Proxy", "Virtual-Camera")
 }

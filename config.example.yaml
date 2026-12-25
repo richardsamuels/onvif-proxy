@@ -11,6 +11,8 @@ server:
   # IP advertised in WS-Discovery XAddrs and stream URIs. Empty = auto-detect.
   advertise_ip: ""
   discovery: true
+  # List Protect controller IPv4 addresses to use camera names on adoption.
+  unifi_protect_ips: []  # Example: ["192.168.1.1"]
 
 web:
   enabled: true
@@ -45,9 +47,8 @@ devices:
       soap: 8081   # ONVIF SOAP endpoint (+ /onvif/snapshot)
       rtsp: 8554   # RTSP passthrough proxy
     info:
-      # Leave both blank to use the camera name during Protect adoption.
-      manufacturer: ""
-      model: ""
+      manufacturer: "OnvifProxy"
+      model: "VirtualCam"
       firmware: "1.0.0"
     # Uncomment to require WSSE auth on the ONVIF endpoints:
     # auth:

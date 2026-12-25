@@ -4,7 +4,7 @@
 
 配置文件为 YAML,默认路径 `./config.yaml`(可用 `-config` 参数或 `CONFIG` 环境变量覆盖)。配置可能包含 RTSP/Web 密码,因此创建和重写时均使用仅所有者可读写的 `0600` 权限。Web UI 的修改经校验后**原子写回**同一文件;程序自动生成的持久化字段(uuid、mac)也会写回。少量全局字段支持环境变量运行时覆盖(见第 3 节),便于 Docker 部署时免挂载改配置。
 
-热重载可实时应用设备配置、`server.advertise_ip`、`server.discovery`、`alarm` 段和 Web 凭证(重载会把所有设备的移动侦测状态重置为未触发)。通过 API 修改 `web.enabled` 或 `web.port` 需要重启进程,因此接口会拒绝并且不落盘;启动时的环境变量覆盖不受影响,包括 `ONVIF_WEB_ENABLED` 和 `ONVIF_WEB_PORT`。
+热重载可实时应用设备配置、`server.advertise_ip`、`server.discovery`、`server.unifi_protect_ips`、`alarm` 段和 Web 凭证(重载会把所有设备的移动侦测状态重置为未触发)。通过 API 修改 `web.enabled` 或 `web.port` 需要重启进程,因此接口会拒绝并且不落盘;启动时的环境变量覆盖不受影响,包括 `ONVIF_WEB_ENABLED` 和 `ONVIF_WEB_PORT`。
 
 ## 1. 完整示例
 
@@ -16,6 +16,7 @@ server:
   advertise_ip: ""
   # WS-Discovery 开关(某些环境只想手动添加设备时可关)
   discovery: true
+  unifi_protect_ips: []  # ["192.168.1.1"]
 
 web:
   enabled: true
@@ -49,9 +50,8 @@ devices:
       rtsp: 8554                 # RTSP 透传代理端口
 
     info:                        # GetDeviceInformation 字段,全部可选
-      # 留空时，UniFi Protect 采用设备名称
-      manufacturer: ""
-      model: ""
+      manufacturer: "OnvifProxy"
+      model: "VirtualCam"
       firmware: "1.0.0"
 
     auth:                        # ONVIF WSSE 认证,整块可省(省略 = 全放行)
@@ -110,6 +110,7 @@ devices:
 |------|------|------|------|
 | `advertise_ip` | string | 自动探测 | 写进 XAddrs / StreamUri / SnapshotUri 的合法 IPv4 地址。**HTTP 响应内的 URI 优先使用请求的 Host 头**(NAT 友好),此字段主要供 WS-Discovery 使用 |
 | `discovery` | bool | true | 是否启动 UDP 3702 |
+| `unifi_protect_ips` | string[] | `[]` | 填写 UniFi Protect 控制器的 IPv4 地址。仅对来自这些地址的 `GetDeviceInformation` 请求，代理会将摄像头名称按第一个空格拆分为厂商和型号。单个词作为型号。其他客户端仍收到原始厂商和型号。代理只检查 TCP 来源地址，忽略转发请求头。 |
 
 ### alarm
 
@@ -130,7 +131,6 @@ devices:
 |------|:---:|------|
 | `name` | ✅ | 非空;进入 scope 时做 URL 编码 |
 | `uuid` / `mac` / `serial` | — | 空则生成后**写回文件**;uuid 须为合法 UUID,mac 须为 6 字节 MAC-48 地址 |
-| `info.manufacturer` / `info.model` | — | UniFi Protect 添加摄像头时会拼接这两个字段。两者均留空时，代理按第一个空格拆分 `name`，没有空格时将完整名称作为型号。若从旧示例复制了 `OnvifProxy` 和 `VirtualCam`，请删除这两个值。 |
 | `repacketize` | `false` | 对该摄像头所有 RTSP/TCP 流中的 H.264 大包重新分包，无需转码。仅适用于载荷类型唯一且声明 `packetization-mode=1` 的流。每个 RTP 包最大 1200 字节（含 RTP 头）。UDP、音频、其他编码及 RTCP 保持不变。 |
 | `ports.soap` / `ports.rtsp` | ✅ | 1-65535;**全体设备 + web 端口两两不冲突**(校验失败拒绝加载/保存) |
 | `streams[]` | ✅ | 至少 1 条;每条 → 一个 ONVIF Profile。`name` 设备内唯一(小写字母数字/下划线,进入 token:`profile_<name>` / `vec_<name>`);第一条为主流 |

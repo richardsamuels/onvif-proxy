@@ -225,8 +225,9 @@ func (m *manager) prepareGeneration(parent context.Context, cfg *config.Config, 
 			return nil, fmt.Errorf("device %q SOAP port %d: %w", dev.Name, dev.Ports.SOAP, err)
 		}
 		srv := onvif.NewServer(dev, onvif.Options{
-			AdvertiseIP: advertiseIP,
-			Version:     version,
+			UniFiProtectIPs: cfg.Server.UniFiProtectIPs,
+			AdvertiseIP:     advertiseIP,
+			Version:         version,
 			SnapshotFunc: func(ctx context.Context, streamName string) ([]byte, string, error) {
 				return m.snapshot(ctx, dev, streamName, cache)
 			},
@@ -427,7 +428,7 @@ func (m *manager) discoveryDevicesFor(cfg *config.Config, advertiseIP string) []
 		out = append(out, discovery.Device{
 			UUID:     d.UUID,
 			Name:     d.Name,
-			Hardware: d.HardwareName(),
+			Hardware: d.Info.Model,
 			XAddr:    fmt.Sprintf("http://%s:%d/onvif/device_service", advertiseIP, d.Ports.SOAP),
 		})
 	}

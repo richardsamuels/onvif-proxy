@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -30,9 +29,8 @@ type Config struct {
 type ServerConfig struct {
 	// AdvertiseIP is written into WS-Discovery XAddrs and used as a fallback
 	// for URIs when no Host header is available. Empty = auto-detect.
-	AdvertiseIP     string   `yaml:"advertise_ip"`
-	Discovery       *bool    `yaml:"discovery"` // nil = true
-	UniFiProtectIPs []string `yaml:"unifi_protect_ips,omitempty"`
+	AdvertiseIP string `yaml:"advertise_ip"`
+	Discovery   *bool  `yaml:"discovery"` // nil = true
 }
 
 func (s ServerConfig) DiscoveryEnabled() bool { return s.Discovery == nil || *s.Discovery }
@@ -438,12 +436,6 @@ func (c *Config) Validate() error {
 		ip := net.ParseIP(c.Server.AdvertiseIP)
 		if ip == nil || ip.To4() == nil {
 			add("server.advertise_ip: must be a valid IPv4 address")
-		}
-	}
-
-	for i, addr := range c.Server.UniFiProtectIPs {
-		if ip, err := netip.ParseAddr(addr); err != nil || !ip.Is4() {
-			add("server.unifi_protect_ips[%d]: must be a valid IPv4 address", i)
 		}
 	}
 

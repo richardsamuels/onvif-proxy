@@ -43,8 +43,6 @@ type Options struct {
 	// AdvertiseIP is the fallback host used to build URIs when a request
 	// carries no Host header, and the address reported for eth0.
 	AdvertiseIP string
-	// UniFiProtectIPs selects clients that use the device name for adoption.
-	UniFiProtectIPs []string
 	// Version is the firmware version shown by GetDeviceInformation.
 	Version string
 	// SnapshotFunc produces a JPEG for GET /onvif/snapshot. It is injected by

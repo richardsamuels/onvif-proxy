@@ -4,7 +4,7 @@
 
 The configuration file is YAML, with a default path of `./config.yaml` (overridable via the `-config` flag or the `CONFIG` environment variable). It is created and rewritten with owner-only permissions (`0600`) because it can contain RTSP and Web passwords. Edits made through the Web UI are validated and then **atomically written back** to the same file; auto-generated persistent fields (uuid, mac) are also written back. A small set of global fields support runtime overrides via environment variables (see Section 3), which makes it easy to change config in Docker deployments without mounting a file.
 
-Hot reload applies device settings plus `server.advertise_ip`, `server.discovery`, `server.unifi_protect_ips`, the `alarm` section, and Web credentials live (a reload resets every device's motion state to inactive). Changing `web.enabled` or `web.port` through the API requires a process restart, so such an API update is rejected without writing the file. Startup-time environment overrides remain supported for all listed fields, including `ONVIF_WEB_ENABLED` and `ONVIF_WEB_PORT`.
+Hot reload applies device settings plus `server.advertise_ip`, `server.discovery`, the `alarm` section, and Web credentials live (a reload resets every device's motion state to inactive). Changing `web.enabled` or `web.port` through the API requires a process restart, so such an API update is rejected without writing the file. Startup-time environment overrides remain supported for all listed fields, including `ONVIF_WEB_ENABLED` and `ONVIF_WEB_PORT`.
 
 ## 1. Full example
 
@@ -17,7 +17,6 @@ server:
   advertise_ip: ""
   # WS-Discovery switch (turn off if you only want to add devices manually in some environments)
   discovery: true
-  unifi_protect_ips: []  # ["192.168.1.1"]
 
 web:
   enabled: true
@@ -112,7 +111,6 @@ devices:
 |------|------|------|------|
 | `advertise_ip` | string | auto-detected | A valid IPv4 address written into XAddrs / StreamUri / SnapshotUri. **URIs inside HTTP responses preferentially use the request's Host header** (NAT-friendly); this field is mainly used for WS-Discovery |
 | `discovery` | bool | true | Whether to start UDP 3702 |
-| `unifi_protect_ips` | string[] | `[]` | List the IPv4 addresses of your UniFi Protect controllers. For these clients only, `GetDeviceInformation` splits each camera’s `name` at the first space into manufacturer and model for adoption. A single word becomes the model. Other clients receive the configured or default values. Matching uses the TCP peer address and ignores forwarded headers. |
 
 ### alarm
 

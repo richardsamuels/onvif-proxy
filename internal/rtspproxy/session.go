@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"io"
 	"log"
@@ -64,11 +65,61 @@ func (h *readerServer) forwardRequests(client, camera net.Conn, send func([]byte
 	}
 }
 
+// A TCP interleaved frame has a 16-bit length and a four-byte prefix.
+// FFmpeg emits RTP packets of at most 1200 bytes.
+type sessionBuffers struct {
+	incoming [4 + 65535]byte
+	outgoing [4 + 1200]byte
+}
+
+type bufferPool chan *sessionBuffers
+
+func newBufferPool(streams int) bufferPool {
+	pool := make(bufferPool, streams)
+	for range streams {
+		pool <- new(sessionBuffers)
+	}
+	return pool
+}
+
+func (pool bufferPool) acquire() *sessionBuffers {
+	select {
+	case b := <-pool:
+		return b
+	default:
+		return new(sessionBuffers) // another viewer
+	}
+}
+
+func (pool bufferPool) release(b *sessionBuffers) {
+	select {
+	case pool <- b:
+	default: // retain at most one pair per configured stream
+	}
+}
+
+// Read into reusable storage. The caller consumes each frame synchronously.
+func (b *sessionBuffers) readFrame(r io.Reader) ([]byte, error) {
+	hdr := b.incoming[:4]
+	if _, err := io.ReadFull(r, hdr); err != nil {
+		return nil, err
+	}
+	frame := b.incoming[:4+int(binary.BigEndian.Uint16(hdr[2:]))]
+	_, err := io.ReadFull(r, frame[4:])
+	return frame, err
+}
+
 // Keep the client's original RTSP connection to the camera. Only video from
 // this session goes through FFmpeg. The camera authenticates every request.
 func (h *readerServer) relaySession(ctx context.Context, client, camera net.Conn, closeBoth func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
+	var buffers *sessionBuffers
+	defer func() {
+		if buffers != nil {
+			h.buffers.release(buffers)
+		}
+	}()
 	defer func() { cancel(); closeBoth(); wg.Wait() }()
 	var mu sync.Mutex
 	send := func(b []byte) error {
@@ -81,26 +132,26 @@ func (h *readerServer) relaySession(ctx context.Context, client, camera net.Conn
 		defer closeBoth()
 		h.forwardRequests(client, camera, send)
 	})
-	input := conn.NewConn(bufio.NewReader(camera), nil)
+	reader := bufio.NewReader(camera)
+	input := conn.NewConn(reader, nil)
 	var video *format.H264
 	var channels [256]bool
 	var feed net.Conn
+
 	var channel int
 	for {
-		msg, err := input.Read()
+		prefix, err := reader.Peek(1)
 		if err != nil {
 			return
 		}
-		switch v := msg.(type) {
-		case *base.Response:
-			if v.StatusCode == base.StatusOK {
+		if prefix[0] != base.InterleavedFrameMagicByte {
+			msg, err := input.Read()
+			if err != nil {
+				return
+			}
+			if v, ok := msg.(*base.Response); ok && v.StatusCode == base.StatusOK {
 				if ct := v.Header["Content-Type"]; len(ct) > 0 && strings.HasPrefix(strings.ToLower(ct[0]), "application/sdp") {
-					video = nil
-					var sd sdp.SessionDescription
-					var desc description.Session
-					if sd.Unmarshal(v.Body) == nil && desc.Unmarshal2(&sd) == nil {
-						desc.FindFormat(&video)
-					}
+					video = sessionVideo(v.Body)
 				}
 				var tr headers.Transport
 				if tr.Unmarshal(v.Header["Transport"]) == nil && tr.InterleavedIDs != nil {
@@ -110,62 +161,96 @@ func (h *readerServer) relaySession(ctx context.Context, client, camera net.Conn
 					}
 				}
 			}
-		case *base.InterleavedFrame:
-			if video != nil && channels[v.Channel] && len(v.Payload) >= 12 && v.Payload[1]&127 == video.PayloadTyp {
-				if feed == nil {
-					var first rtp.Packet
-					if first.Unmarshal(v.Payload) != nil {
-						return
-					}
-					channel = v.Channel
-					job := &remux{token: "/" + rand.Text(), ready: make(chan struct{})}
-					job.forward = relayOutput(&first, channel, send, closeBoth)
-					feed, err = startFeed(ctx, &wg, job, video, closeBoth)
-					if err != nil {
-						return
-					}
-					defer feed.Close()
+			wire, err := msg.(interface{ Marshal() ([]byte, error) }).Marshal()
+			if err != nil || send(wire) != nil {
+				return
+			}
+			continue
+		}
+		if buffers == nil {
+			buffers = h.buffers.acquire()
+		}
+		wire, err := buffers.readFrame(reader)
+		if err != nil {
+			return
+		}
+		payload := wire[4:]
+		if video != nil && channels[wire[1]] && len(payload) >= 12 && payload[1]&127 == video.PayloadTyp {
+			if feed == nil {
+				var first rtp.Packet
+				if first.Unmarshal(payload) != nil {
+					return
 				}
-				if v.Channel == channel {
-					v.Channel = 0
-					data, _ := v.Marshal()
-					feed.SetWriteDeadline(time.Now().Add(10 * time.Second))
-					if _, err := feed.Write(data); err != nil {
-						return
-					}
-					continue
+				channel = int(wire[1])
+				job := &remux{token: "/" + rand.Text(), ready: make(chan struct{})}
+				job.forward = relayOutput(buffers, &first, channel, send, closeBoth)
+				feed, err = startFeed(ctx, &wg, h, job, video, closeBoth)
+				if err != nil {
+					return
 				}
+				defer feed.Close()
+			}
+			if int(wire[1]) == channel {
+				wire[1] = 0
+				feed.SetWriteDeadline(time.Now().Add(10 * time.Second))
+				if _, err := feed.Write(wire); err != nil {
+					return
+				}
+				continue
 			}
 		}
-		wire, err := msg.(interface{ Marshal() ([]byte, error) }).Marshal()
-		if err != nil || send(wire) != nil {
+		if send(wire) != nil {
 			return
 		}
 	}
 }
 
+// Preserve the original frames if the SDP does not permit fragmentation
+// or a second track could be mistaken for the video track.
+func sessionVideo(body []byte) *format.H264 {
+	var sd sdp.SessionDescription
+	var desc description.Session
+	var video *format.H264
+	if sd.Unmarshal(body) != nil || desc.Unmarshal2(&sd) != nil || desc.FindFormat(&video) == nil || video.PacketizationMode != 1 {
+		return nil
+	}
+	for _, m := range desc.Medias {
+		for _, f := range m.Formats {
+			if f != video && f.PayloadType() == video.PayloadType() {
+				return nil
+			}
+		}
+	}
+	return video
+}
+
 // The reader already negotiated the camera's payload type, SSRC and RTP
 // timeline. FFmpeg owns packetization and generates a fresh sequence space.
-func relayOutput(first *rtp.Packet, channel int, send func([]byte) error, closeBoth func()) func(*rtp.Packet) {
+func relayOutput(buffers *sessionBuffers, first *rtp.Packet, channel int, send func([]byte) error, closeBoth func()) func(*rtp.Packet) {
+	// Each callback writes synchronously. Keep a single interleaved buffer
+	// for this connection without retaining the first packet's payload.
+	baseTS, baseSeq, pt, ssrc := first.Timestamp, first.SequenceNumber, first.PayloadType, first.SSRC
+
 	var once sync.Once
 	var timestamp uint32
 	var sequence uint16
 	return func(p *rtp.Packet) {
 		once.Do(func() {
-			timestamp = first.Timestamp - p.Timestamp
-			sequence = first.SequenceNumber - p.SequenceNumber
+			timestamp = baseTS - p.Timestamp
+			sequence = baseSeq - p.SequenceNumber
 		})
 		p.Timestamp += timestamp
 		p.SequenceNumber += sequence
-		p.PayloadType, p.SSRC = first.PayloadType, first.SSRC
-		b, err := p.Marshal()
-		if err != nil {
+		p.PayloadType, p.SSRC = pt, ssrc
+		size := 4 + p.MarshalSize()
+		if size > len(buffers.outgoing) {
 			closeBoth()
 			return
 		}
-		frame := base.InterleavedFrame{Channel: channel, Payload: b}
-		wire, _ := frame.Marshal()
-		if send(wire) != nil {
+		wire := buffers.outgoing[:size]
+		wire[0], wire[1] = base.InterleavedFrameMagicByte, byte(channel)
+		binary.BigEndian.PutUint16(wire[2:], uint16(size-4))
+		if _, err := p.MarshalTo(wire[4:]); err != nil || send(wire) != nil {
 			closeBoth()
 		}
 	}
@@ -173,7 +258,7 @@ func relayOutput(first *rtp.Packet, channel int, send func([]byte) error, closeB
 
 // FFmpeg reads a single H.264 track from a private local RTSP endpoint.
 // Feed original interleaved frames directly, including oversized camera RTP.
-func startFeed(ctx context.Context, wg *sync.WaitGroup, job *remux, h *format.H264, closeBoth func()) (net.Conn, error) {
+func startFeed(ctx context.Context, wg *sync.WaitGroup, server *readerServer, job *remux, h *format.H264, closeBoth func()) (net.Conn, error) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
@@ -185,7 +270,7 @@ func startFeed(ctx context.Context, wg *sync.WaitGroup, job *remux, h *format.H2
 	token := "/" + rand.Text()
 	source := "rtsp://" + ln.Addr().String() + token
 	wg.Go(func() {
-		err := job.run(ctx, source)
+		err := server.run(ctx, job, source)
 		ln.Close()
 		if ctx.Err() == nil {
 			if err != nil {
@@ -223,7 +308,11 @@ func feedHandshake(c net.Conn, token string, h *format.H264) error {
 		if err != nil {
 			return err
 		}
-		if req.URL.Path != token && req.URL.Path != token+"/trackID=0" && req.URL.Path != token+"/" {
+		if req.URL == nil {
+			if req.Method != base.Options {
+				return errors.New("missing local FFmpeg path")
+			}
+		} else if req.URL.Path != token && req.URL.Path != token+"/trackID=0" && req.URL.Path != token+"/" {
 			return errors.New("unexpected local FFmpeg path")
 		}
 		res := &base.Response{StatusCode: base.StatusOK, Header: base.Header{"CSeq": req.Header["CSeq"]}}

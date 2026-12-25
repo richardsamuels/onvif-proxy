@@ -149,7 +149,7 @@ Channel mapping: `motionAlarm id="N"` drives `devices[N-1]`, so device order in 
 
 - **Proxy target**: `host:port` (the peer for TCP passthrough);
 - `GetStreamUri` returns `rtsp://<advertise>:<proxy port>/path?query` without the username or password. By default the camera authenticates clients. Changing `repacketize` preserves this URI.
-- With `repacketize` enabled and no login in the source URL, each viewer authenticates directly with the camera. The first interleaved H.264 video packet starts a private FFmpeg process for that connection. Other tracks pass through unchanged.
+- With `repacketize` enabled and no login in the source URL, each viewer authenticates directly with the camera. The first interleaved H.264 video packet starts a private FFmpeg process for that connection. Other tracks pass through unchanged. The relay also preserves the original packets if the SDP omits H.264 packetization mode 1 or reuses the video payload type on another track.
 - If the URL includes a login, the proxy checks readers against it and FFmpeg shares one upstream connection per active source.
 - **Proxy port allocation for multiple streams**: streams sharing the same `host:port` as the primary stream share `ports.rtsp`; streams with another common upstream explicitly reuse one `proxy_port` (one listening port per distinct upstream). A port cannot be assigned to two upstreams, and the validator also checks global conflicts across soap/rtsp/proxy/web ports.
 

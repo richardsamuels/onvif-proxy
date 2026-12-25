@@ -146,7 +146,7 @@ devices:
 `rtsp://user:pass@host:port/path?query` 拆为:
 
 - **代理目标**:`host:port`(TCP 透传的对端);
-- `GetStreamUri` 返回 `rtsp://<advertise>:<代理端口>/path?query`，不含用户名和密码。默认由摄像头验证客户端。切换 `repacketize` 不改变地址。启用后，若源地址不含凭证，摄像头验证客户端，首个 H.264 视频包为该连接启动独立的 FFmpeg 进程，其余轨道直接透传。若源地址含凭证，代理验证客户端，同一源共用一个 FFmpeg 进程。
+- `GetStreamUri` 返回 `rtsp://<advertise>:<代理端口>/path?query`，不含用户名和密码。默认由摄像头验证客户端。切换 `repacketize` 不改变地址。启用后，若源地址不含凭证，摄像头验证客户端，首个 H.264 视频包为该连接启动独立的 FFmpeg 进程，其余轨道直接透传。若 SDP 未声明 H.264 分包模式 1，或其他轨道复用视频载荷类型，也直接透传原始数据包。若源地址含凭证，代理验证客户端，同一源共用一个 FFmpeg 进程。
 - **多流的代理端口分配**:与主流同 `host:port` 的流共用 `ports.rtsp`;同一非主上游的多条流显式复用一个 `proxy_port`(每个独立上游一个监听端口)。同一端口不得分配给两个上游,校验器还会检查 soap/rtsp/proxy/web 端口的全局冲突。
 
 YAML 只允许一个文档。设备或流中的 `null` 项、未知字段、额外的 `---` 文档及尾随 YAML 内容都会被拒绝。

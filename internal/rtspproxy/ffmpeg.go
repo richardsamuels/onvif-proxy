@@ -21,6 +21,7 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/liberrors"
 	"github.com/pion/rtp"
 	"golang.org/x/net/netutil"
+	"golang.org/x/time/rate"
 )
 
 type route struct{ path, query string }
@@ -36,6 +37,9 @@ func ServeFFmpeg(ctx context.Context, ln net.Listener, sources []string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	h := &readerServer{
+		// Allow main and sub to reconnect together. Pace rapid retries on
+		// this camera without delaying other cameras during a restart.
+		starts:  rate.NewLimiter(rate.Every(500*time.Millisecond), 4),
 		ctx:     ctx,
 		sources: make(map[route]*url.URL),
 		active:  make(map[*url.URL]*remux),
@@ -64,6 +68,7 @@ func ServeFFmpeg(ctx context.Context, ln net.Listener, sources []string) error {
 	}
 	// With no stored login, the camera must challenge the reader directly.
 	if target != "" && !configured {
+		h.buffers = newBufferPool(len(h.sources))
 		return serve(ctx, ln, target, h)
 	}
 	h.server = &gortsplib.Server{
@@ -89,6 +94,8 @@ func ServeFFmpeg(ctx context.Context, ln net.Listener, sources []string) error {
 }
 
 type readerServer struct {
+	starts  *rate.Limiter
+	buffers bufferPool
 	ctx     context.Context
 	server  *gortsplib.Server
 	sources map[route]*url.URL
@@ -156,7 +163,7 @@ func (h *readerServer) subscribe(source *url.URL, conn *gortsplib.ServerConn) *r
 	h.active[source] = job
 	h.workers.Go(func() {
 		defer cancel()
-		if err := job.run(ctx, source.String()); err != nil && ctx.Err() == nil {
+		if err := h.run(ctx, job, source.String()); err != nil && ctx.Err() == nil {
 			// Never log source URLs, command arguments or FFmpeg stderr.
 			log.Printf("RTSP %s: FFmpeg remux failed: %v", h.server.RTSPAddress, err)
 		}
@@ -180,6 +187,25 @@ func (h *readerServer) OnConnClose(c *gortsplib.ServerHandlerOnConnCloseCtx) {
 			job.cancel()
 		}
 	}
+}
+
+// Bound active remux processes across listeners, including extra viewers.
+var remuxSlots = make(chan struct{}, maxConnections)
+
+func (h *readerServer) run(ctx context.Context, job *remux, source string) error {
+	wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := h.starts.Wait(wait); err != nil {
+		return err
+	}
+	select {
+	case remuxSlots <- struct{}{}:
+		defer func() { <-remuxSlots }()
+	case <-wait.Done():
+		return wait.Err()
+	}
+	cancel()
+	return job.run(ctx, source)
 }
 
 // Each remux owns one FFmpeg process and accepts one publisher.

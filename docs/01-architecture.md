@@ -176,6 +176,8 @@ onvif-proxy/
 - Hot reload semantics: **transactional stop-then-start**. Config mutations are serialized; the old generation stops, every candidate SOAP/RTSP port is synchronously pre-bound, and only a fully started candidate is atomically persisted. A bind/start/write failure restores the previous generation and leaves the old file intact. Device status reflects listener failures instead of reporting every configured device as running.
 - `server.advertise_ip`, Discovery metadata and the Discovery enable switch reload live. Web credentials reload live through request-time auth lookup; listener-affecting `web.enabled`/`web.port` changes are rejected with a restart-required error instead of pretending to apply.
 - Snapshot and preview jobs follow the HTTP request lifetime. Client-authenticated streams run FFmpeg per connection. Sources with configured credentials share FFmpeg until the last reader leaves.
+- For client-authenticated streams, each listener reserves one input and output buffer pair per configured stream. Concurrent viewers get independent storage. The listener retains only the original pool capacity after disconnects.
+- Each listener can launch four FFmpeg processes immediately and replenishes two starts per second. The proxy allows up to 128 simultaneous remux processes across listeners. Starts can wait up to two seconds before the attempt fails.
 - Graceful shutdown: SIGTERM → WS-Discovery sends Bye → all listeners closed → in-flight requests awaited (5s timeout).
 
 ## 7. Non-Goals (explicitly out of scope)

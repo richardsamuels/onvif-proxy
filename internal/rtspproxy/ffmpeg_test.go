@@ -221,6 +221,7 @@ func TestFFmpegStreamCopy(t *testing.T) {
 func TestRemuxDiagnostics(t *testing.T) {
 	for _, tc := range []struct{ stderr, want string }{
 		{"rtsp://user:secret@host/path?token=secret: method DESCRIBE failed: 401 Unauthorized", "RTSP DESCRIBE returned 401: "},
+		{"rtsp://user:secret@host: Server returned 401 Unauthorized", "401 Unauthorized: "},
 		{"method ANNOUNCE failed: 403 secret", "RTSP ANNOUNCE returned 403: "},
 		{"rtsp://user:secret@host: Connection refused", "Connection refused: "},
 		{"unknown error including secret", ""},
@@ -254,7 +255,12 @@ func TestFFmpegUpstreamFailure(t *testing.T) {
 		err := job.run(ctx, "rtsp://"+upstream.NetListener().Addr().String()+"/chID=12&streamType=main&linkType=tcp")
 		cancel()
 		var exit *exec.ExitError
-		if !errors.As(err, &exit) || !strings.Contains(err.Error(), fmt.Sprintf("DESCRIBE returned %d", status)) {
+		// Some FFmpeg builds report only the server status at loglevel error.
+		if !errors.As(err, &exit) {
+			t.Fatalf("expected FFmpeg failure, got %v", err)
+		}
+		reason := strings.TrimPrefix(err.Error(), "RTSP DESCRIBE returned ")
+		if !strings.HasPrefix(reason, fmt.Sprint(int(status))) {
 			t.Fatalf("status %d: %v", status, err)
 		}
 		t.Log(err)

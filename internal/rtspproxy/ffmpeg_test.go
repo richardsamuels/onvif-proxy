@@ -3,16 +3,21 @@ package rtspproxy
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"os/exec"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/bluenviron/gortsplib/v5"
+	"github.com/bluenviron/gortsplib/v5/pkg/auth"
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/bluenviron/gortsplib/v5/pkg/liberrors"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/pion/rtp"
 )
@@ -73,12 +78,18 @@ type testCamera struct {
 func (h *testCamera) OnConnOpen(*gortsplib.ServerHandlerOnConnOpenCtx)   { h.conns.Add(1) }
 func (h *testCamera) OnConnClose(*gortsplib.ServerHandlerOnConnCloseCtx) { h.conns.Add(-1) }
 func (h *testCamera) OnDescribe(c *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
-	if c.Path != "/video" || c.Query != "profile=1" {
+	if !c.Conn.VerifyCredentials(c.Request, "viewer", "testpass") {
+		return &base.Response{StatusCode: base.StatusUnauthorized}, nil, liberrors.ErrServerAuth{}
+	}
+	if (c.Path != "/video" || c.Query != "profile=1") && c.Path != "/chID=12&streamType=main&linkType=tcp" {
 		return &base.Response{StatusCode: base.StatusNotFound}, nil, nil
 	}
 	return &base.Response{StatusCode: base.StatusOK}, h.stream, nil
 }
-func (h *testCamera) OnSetup(*gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
+func (h *testCamera) OnSetup(c *gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
+	if !c.Conn.VerifyCredentials(c.Request, "viewer", "testpass") {
+		return &base.Response{StatusCode: base.StatusUnauthorized}, nil, liberrors.ErrServerAuth{}
+	}
 	return &base.Response{StatusCode: base.StatusOK}, h.stream, nil
 }
 func (h *testCamera) OnPlay(*gortsplib.ServerHandlerOnPlayCtx) (*base.Response, error) {
@@ -87,7 +98,7 @@ func (h *testCamera) OnPlay(*gortsplib.ServerHandlerOnPlayCtx) (*base.Response, 
 }
 
 // Serve a synthetic keyframe in RTP packets larger than the relay's target.
-func startCamera(t *testing.T) (*testCamera, string, []byte) {
+func startCamera(t *testing.T, method auth.Method) (*testCamera, string, []byte) {
 	t.Helper()
 	raw, err := exec.CommandContext(t.Context(), "ffmpeg", "-loglevel", "error",
 		"-f", "lavfi", "-i", "testsrc2=size=320x240:rate=10", "-frames:v", "1",
@@ -116,7 +127,10 @@ func startCamera(t *testing.T) (*testCamera, string, []byte) {
 	}
 	media := &description.Media{Type: description.MediaTypeVideo, Formats: []format.Format{video}}
 	camera := &testCamera{}
-	upstream := &gortsplib.Server{Handler: camera, RTSPAddress: "127.0.0.1:0"}
+	upstream := &gortsplib.Server{
+		Handler: camera, RTSPAddress: "127.0.0.1:0",
+		AuthMethods: []auth.Method{method},
+	}
 	camera.stream = &gortsplib.ServerStream{Server: upstream, Desc: &description.Session{Medias: []*description.Media{media}}}
 	if err := upstream.Start(); err != nil {
 		t.Fatal(err)
@@ -166,15 +180,25 @@ func TestFFmpegStreamCopy(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("requires ffmpeg")
 	}
-	camera, upstream, idr := startCamera(t)
+	camera, upstream, idr := startCamera(t, auth.MethodDigestMD5)
 	const path = "/video?profile=1"
-	addr := startRelay(t, upstream+path)
-	client, desc := describe(t, addr+path, base.StatusOK)
-	other, _ := describe(t, addr+path, base.StatusOK)
+	addr := startRelay(t, viewerURL(upstream+path))
+	client, desc := describe(t, viewerURL(addr+path), base.StatusOK)
+	other, _ := describe(t, viewerURL(addr+path), base.StatusOK)
 	if camera.plays.Load() != 1 {
 		t.Fatal("two readers did not share a single FFmpeg process")
 	}
 	other.Close()
+	checkStreamCopy(t, camera, client, desc, idr)
+}
+
+func checkStreamCopy(t *testing.T, camera *testCamera, client *gortsplib.Client, desc *description.Session, idr []byte) {
+	t.Helper()
+	checkPlayback(t, camera, client, desc, idr, true)
+}
+
+func checkPlayback(t *testing.T, camera *testCamera, client *gortsplib.Client, desc *description.Session, idr []byte, remux bool) {
+	t.Helper()
 	if err := client.SetupAll(desc.BaseURL, desc.Medias); err != nil {
 		t.Fatal(err)
 	}
@@ -182,9 +206,13 @@ func TestFFmpegStreamCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var oversized atomic.Bool
 	got := make(chan struct{}, 1)
 	client.OnPacketRTPAny(func(_ *description.Media, _ format.Format, p *rtp.Packet) {
 		if p.MarshalSize() > 1200 {
+			oversized.Store(true)
+		}
+		if remux && p.MarshalSize() > 1200 {
 			t.Errorf("FFmpeg sent %d-byte RTP packet", p.MarshalSize())
 		}
 		nalus, _ := decoder.Decode(p)
@@ -202,6 +230,9 @@ func TestFFmpegStreamCopy(t *testing.T) {
 	}
 	select {
 	case <-got:
+		if !remux && !oversized.Load() {
+			t.Fatal("passthrough changed the camera packet sizes")
+		}
 	case <-time.After(4 * time.Second):
 		t.Fatal("missing original IDR")
 	}
@@ -212,5 +243,54 @@ func TestFFmpegStreamCopy(t *testing.T) {
 			t.Fatal("FFmpeg still connected after last reader left")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestRemuxDiagnostics(t *testing.T) {
+	for _, tc := range []struct{ stderr, want string }{
+		{"rtsp://user:secret@host/path?token=secret: method DESCRIBE failed: 401 Unauthorized", "RTSP DESCRIBE returned 401: "},
+		{"rtsp://user:secret@host: Server returned 401 Unauthorized", "401 Unauthorized: "},
+		{"method ANNOUNCE failed: 403 secret", "RTSP ANNOUNCE returned 403: "},
+		{"rtsp://user:secret@host: Connection refused", "Connection refused: "},
+		{"unknown error including secret", ""},
+	} {
+		err := &exec.ExitError{Stderr: []byte(tc.stderr)}
+		got := remuxError(err)
+		if got.Error() != tc.want+err.Error() || len(err.Stderr) > 0 {
+			t.Errorf("unexpected diagnostic: %v", got)
+		}
+	}
+}
+
+type rejectCamera struct{ status base.StatusCode }
+
+func (h rejectCamera) OnDescribe(*gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
+	return &base.Response{StatusCode: h.status}, nil, nil
+}
+
+func TestFFmpegUpstreamFailure(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("requires ffmpeg")
+	}
+	for _, status := range []base.StatusCode{base.StatusUnauthorized, base.StatusNotFound} {
+		upstream := &gortsplib.Server{Handler: rejectCamera{status}, RTSPAddress: "127.0.0.1:0"}
+		if err := upstream.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(upstream.Close)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		job := remux{token: "/private"}
+		err := job.run(ctx, "rtsp://"+upstream.NetListener().Addr().String()+"/chID=12&streamType=main&linkType=tcp")
+		cancel()
+		var exit *exec.ExitError
+		// Some FFmpeg builds report only the server status at loglevel error.
+		if !errors.As(err, &exit) {
+			t.Fatalf("expected FFmpeg failure, got %v", err)
+		}
+		reason := strings.TrimPrefix(err.Error(), "RTSP DESCRIBE returned ")
+		if !strings.HasPrefix(reason, fmt.Sprint(int(status))) {
+			t.Fatalf("status %d: %v", status, err)
+		}
+		t.Log(err)
 	}
 }

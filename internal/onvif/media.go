@@ -326,7 +326,7 @@ func (s *Server) getStreamUri(w http.ResponseWriter, r *http.Request, req *soap.
 	}
 	// Credentials never appear in the advertised URI: it points at the local
 	// RTSP proxy port, which forwards to the authenticated upstream.
-	uri := fmt.Sprintf("rtsp://%s:%d%s", s.hostname(r), s.dev.ProxyPortFor(st), st.PathQuery())
+	uri := s.dev.StreamURI(s.hostname(r), st)
 	write(w, mediaURIBody("GetStreamUriResponse", uri))
 }
 

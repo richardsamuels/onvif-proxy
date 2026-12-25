@@ -35,6 +35,10 @@ func Run(ctx context.Context, listenPort int, target string) error {
 // callers reserve and validate a port before switching configuration. Serve
 // owns ln and closes it when ctx is cancelled.
 func Serve(ctx context.Context, ln net.Listener, target string) error {
+	return serve(ctx, ln, target, nil)
+}
+
+func serve(ctx context.Context, ln net.Listener, target string, routes *readerServer) error {
 	serveCtx, cancelServe := context.WithCancel(ctx)
 	defer cancelServe()
 
@@ -155,6 +159,10 @@ func Serve(ctx context.Context, ln net.Listener, target string) error {
 			}
 
 			var pipeWg sync.WaitGroup
+			if routes != nil {
+				routes.relaySession(serveCtx, clientPipe, upstreamPipe, closeBoth)
+				return
+			}
 			pipeWg.Add(2)
 			go func() {
 				defer pipeWg.Done()

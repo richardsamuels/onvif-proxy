@@ -131,7 +131,7 @@ Channel mapping: `motionAlarm id="N"` drives `devices[N-1]`, so device order in 
 |------|:---:|------|
 | `name` | ✅ | Non-empty; URL-encoded when entering the scope |
 | `uuid` / `mac` / `serial` | — | Generated and **written back to the file** if empty; uuid must be a valid UUID, mac must be a 6-byte MAC-48 address |
-| `repacketize` | `false` | Enable FFmpeg stream copy for all streams on this camera. Clients must use RTSP over TCP. FFmpeg limits RTP packets to 1,200 bytes without transcoding. Concurrent viewers share one process per active source. Each combination of port, path and query must point to a single source URL, including credentials. The Docker image includes FFmpeg. Standalone installations need `ffmpeg` on PATH. |
+| `repacketize` | `false` | Enable FFmpeg stream copy for all streams on this camera. Clients must use RTSP over TCP. FFmpeg limits RTP packets to 1,200 bytes without transcoding. Streams on one port must either all include credentials or all omit them. Each combination of port, path and query must point to a single source URL, including credentials. The Docker image includes FFmpeg. Standalone installations need `ffmpeg` on PATH. |
 | `ports.soap` / `ports.rtsp` | ✅ | 1-65535; **no conflicts across all devices plus the web port** (validation failure rejects load/save) |
 | `streams[]` | ✅ | At least 1 entry; each → one ONVIF Profile. `name` must be unique within the device (lowercase letters/digits/underscore, used in tokens: `profile_<name>` / `vec_<name>`); the first entry is the primary stream |
 | `streams[].rtsp` | ✅ | Must use the `rtsp://` scheme; may include userinfo; host and path are parsed for use as the proxy target and StreamUri path |
@@ -148,7 +148,9 @@ Channel mapping: `motionAlarm id="N"` drives `devices[N-1]`, so device order in 
 `rtsp://user:pass@host:port/path?query` is split into:
 
 - **Proxy target**: `host:port` (the peer for TCP passthrough);
-- `GetStreamUri` returns `rtsp://<advertise>:<proxy port>/path?query` without the username or password. By default the camera authenticates clients. With `repacketize` enabled, the proxy serves configured streams only and checks client credentials against the stream URL. FFmpeg uses that URL to pull the stream.
+- `GetStreamUri` returns `rtsp://<advertise>:<proxy port>/path?query` without the username or password. By default the camera authenticates clients. Changing `repacketize` preserves this URI.
+- With `repacketize` enabled and no login in the source URL, each viewer authenticates directly with the camera. The first interleaved H.264 video packet starts a private FFmpeg process for that connection. Other tracks pass through unchanged. The relay also preserves the original packets if the SDP omits H.264 packetization mode 1 or reuses the video payload type on another track.
+- If the URL includes a login, the proxy checks readers against it and FFmpeg shares one upstream connection per active source.
 - **Proxy port allocation for multiple streams**: streams sharing the same `host:port` as the primary stream share `ports.rtsp`; streams with another common upstream explicitly reuse one `proxy_port` (one listening port per distinct upstream). A port cannot be assigned to two upstreams, and the validator also checks global conflicts across soap/rtsp/proxy/web ports.
 
 The YAML parser accepts exactly one document. Null device/stream entries, unknown fields, extra `---` documents, and trailing YAML content are rejected.

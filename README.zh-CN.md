@@ -121,13 +121,15 @@ devices:
 
 | 层 | 配置位置 | 谁来校验 | 作用 |
 |----|----------|----------|------|
-| RTSP 密码 | `streams[].rtsp` URL 里的 `user:pass@` | 透传时由摄像头验证，重新分包时由代理和摄像头分别验证 | 拉流认证 |
+| RTSP 密码 | `streams[].rtsp` URL 里的 `user:pass@` | 摄像头验证，配置 FFmpeg 登录凭证时代理也会验证 | 拉流认证 |
 | ONVIF 密码 | `devices[].auth`(可省略) | **onvif-proxy 本身**(WSSE + HTTP Basic) | 保护 SOAP 与快照 HTTP 接口 |
 
 关键行为:
 
 - `GetStreamUri` 不含用户名和密码。透传时，客户端直接向真实摄像头认证。
-- 启用 `repacketize` 后，代理按配置的流地址验证客户端凭证，FFmpeg 用该地址连接摄像头。
+- Protect 提供凭证时，源地址中无需填写账号密码。代理转发摄像头的认证质询和客户端的响应。启用 `repacketize` 后，FFmpeg 通过本机回环接收已认证连接的 H.264 视频。
+- 若源地址包含凭证，重新分包时 FFmpeg 使用该凭证拉流，代理用它验证每个客户端。
+- 切换 `repacketize` 不会改变对外 RTSP 地址。客户端可用缓存的地址重新连接。
 - 配置 `devices[].auth` 后,SOAP 使用 WSSE,快照 URL 使用同一组账号密码的 HTTP Basic。Basic 不加密传输,请使用可信局域网或 TLS 终止;
 - 不配 `devices[].auth` = ONVIF 与快照接口全放行(仅推荐可信内网)。
 

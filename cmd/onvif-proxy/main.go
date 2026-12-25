@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -214,6 +215,12 @@ func (m *manager) prepareGeneration(parent context.Context, cfg *config.Config, 
 
 	for _, dev := range cfg.Devices {
 		dev := dev
+		if dev.Repacketize {
+			if _, err := exec.LookPath("ffmpeg"); err != nil {
+				gen.closePrepared()
+				return nil, fmt.Errorf("device %q: repacketize requires ffmpeg on PATH: %w", dev.Name, err)
+			}
+		}
 		state := &deviceState{running: true}
 		gen.states[dev.UUID] = state
 		cache := mediautil.NewCache(time.Duration(dev.SnapshotCacheSeconds()) * time.Second)
@@ -254,7 +261,16 @@ func (m *manager) prepareGeneration(parent context.Context, cfg *config.Config, 
 				state: state,
 				ln:    rtspLn,
 				run: func(ctx context.Context) error {
-					return rtspproxy.Serve(ctx, rtspLn, b.Target, dev.Repacketize)
+					if !dev.Repacketize {
+						return rtspproxy.Serve(ctx, rtspLn, b.Target)
+					}
+					var sources []string
+					for _, stream := range dev.Streams {
+						if dev.ProxyPortFor(stream) == b.ListenPort {
+							sources = append(sources, stream.SourceURL())
+						}
+					}
+					return rtspproxy.ServeFFmpeg(ctx, rtspLn, sources)
 				},
 			})
 		}

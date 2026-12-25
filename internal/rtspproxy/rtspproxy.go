@@ -1,5 +1,5 @@
 // Package rtspproxy forwards RTSP connections to cameras and optionally
-// splits oversized H.264 RTP packets on interleaved TCP streams.
+// remuxes their streams with FFmpeg.
 package rtspproxy
 
 import (
@@ -28,13 +28,13 @@ func Run(ctx context.Context, listenPort int, target string) error {
 	if err != nil {
 		return err
 	}
-	return Serve(ctx, ln, target, false)
+	return Serve(ctx, ln, target)
 }
 
 // Serve forwards connections accepted from an already-bound listener. It lets
 // callers reserve and validate a port before switching configuration. Serve
 // owns ln and closes it when ctx is cancelled.
-func Serve(ctx context.Context, ln net.Listener, target string, repacketize bool) error {
+func Serve(ctx context.Context, ln net.Listener, target string) error {
 	serveCtx, cancelServe := context.WithCancel(ctx)
 	defer cancelServe()
 
@@ -163,11 +163,7 @@ func Serve(ctx context.Context, ln net.Listener, target string, repacketize bool
 			}()
 			go func() {
 				defer pipeWg.Done()
-				if repacketize {
-					relayRTSP(clientPipe, upstreamPipe)
-				} else {
-					io.Copy(clientPipe, upstreamPipe)
-				}
+				io.Copy(clientPipe, upstreamPipe)
 				closeBoth()
 			}()
 			pipeWg.Wait()

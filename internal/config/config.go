@@ -527,6 +527,11 @@ func (c *Config) Validate() error {
 		var primaryTarget string
 		targetPorts := map[string]int{}
 		portTargets := map[int]string{}
+		type route struct {
+			port        int
+			path, query string
+		}
+		sources := map[route]*Stream{}
 		for j, s := range d.Streams {
 			if s == nil {
 				add("%s streams[%d]: stream must not be null", id, j)
@@ -547,6 +552,15 @@ func (c *Config) Validate() error {
 				continue
 			}
 			s.u = u
+			if d.Repacketize {
+				// RTSP readers select a route before authentication. Two upstream
+				// URLs on this route would silently replace one set of credentials.
+				key := route{d.ProxyPortFor(s), strings.TrimSuffix(u.Path, "/"), u.RawQuery}
+				if other := sources[key]; other != nil && other.RTSP != s.RTSP {
+					add("%s: conflicting RTSP route with stream %q when repacketize is enabled", sid, other.Name)
+				}
+				sources[key] = s
+			}
 
 			switch s.CodecName() {
 			case "h264", "jpeg", "mpeg4":

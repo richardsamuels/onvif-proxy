@@ -131,7 +131,7 @@ devices:
 |------|:---:|------|
 | `name` | ✅ | 非空;进入 scope 时做 URL 编码 |
 | `uuid` / `mac` / `serial` | — | 空则生成后**写回文件**;uuid 须为合法 UUID,mac 须为 6 字节 MAC-48 地址 |
-| `repacketize` | `false` | 为该摄像头的所有流启用 FFmpeg 流复制。客户端须使用 RTSP/TCP。每个 RTP 包最大 1200 字节，无需转码。同一源的多个客户端共用一个 FFmpeg 进程。Docker 镜像已包含 FFmpeg，单独部署时需确保 PATH 中有 `ffmpeg`。 |
+| `repacketize` | `false` | 为该摄像头的所有流启用 FFmpeg 流复制。客户端须使用 RTSP/TCP。每个 RTP 包最大 1200 字节，无需转码。同一源的多个客户端共用一个 FFmpeg 进程。端口、路径和查询参数相同的流必须使用完全相同的源地址和凭证。Docker 镜像已包含 FFmpeg，单独部署时需确保 PATH 中有 `ffmpeg`。 |
 | `ports.soap` / `ports.rtsp` | ✅ | 1-65535;**全体设备 + web 端口两两不冲突**(校验失败拒绝加载/保存) |
 | `streams[]` | ✅ | 至少 1 条;每条 → 一个 ONVIF Profile。`name` 设备内唯一(小写字母数字/下划线,进入 token:`profile_<name>` / `vec_<name>`);第一条为主流 |
 | `streams[].rtsp` | ✅ | 必须为 `rtsp://` scheme;可含 userinfo;host、path 解析后用于代理目标与 StreamUri 路径 |

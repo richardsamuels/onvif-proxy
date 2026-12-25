@@ -400,3 +400,33 @@ func TestUniFiProtectIPs(t *testing.T) {
 		}
 	}
 }
+
+func TestRepacketizeRejectsAmbiguousRoutes(t *testing.T) {
+	cfg, err := Parse([]byte(validConfigYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := cfg.Devices[0]
+	second := *dev.Streams[0]
+	second.Name = "sub"
+	dev.Streams = append(dev.Streams, &second)
+	second.RTSP = "rtsp://192.0.2.20/main/"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("passthrough: %v", err)
+	}
+	dev.Repacketize = true
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "conflicting RTSP route") || strings.Contains(err.Error(), "user:pass") {
+		t.Fatalf("expected a route conflict without credentials, got %v", err)
+	}
+	for _, raw := range []string{dev.Streams[0].RTSP, "rtsp://192.0.2.20/main?profile=sub"} {
+		second.RTSP = raw
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("shared source or distinct query: %v", err)
+		}
+	}
+	second.RTSP = "rtsp://192.0.2.21/main"
+	second.ProxyPort = 8555
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("distinct listener: %v", err)
+	}
+}

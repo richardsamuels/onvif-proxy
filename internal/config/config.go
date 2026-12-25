@@ -101,15 +101,16 @@ func (a AlarmConfig) Hold() int {
 }
 
 type Device struct {
-	Name     string    `yaml:"name"`
-	UUID     string    `yaml:"uuid"`
-	MAC      string    `yaml:"mac"`
-	Serial   string    `yaml:"serial"`
-	Ports    Ports     `yaml:"ports"`
-	Info     Info      `yaml:"info"`
-	Auth     *Auth     `yaml:"auth,omitempty"`
-	Streams  []*Stream `yaml:"streams"`
-	Snapshot Snapshot  `yaml:"snapshot"`
+	Repacketize bool      `yaml:"repacketize,omitempty"`
+	Name        string    `yaml:"name"`
+	UUID        string    `yaml:"uuid"`
+	MAC         string    `yaml:"mac"`
+	Serial      string    `yaml:"serial"`
+	Ports       Ports     `yaml:"ports"`
+	Info        Info      `yaml:"info"`
+	Auth        *Auth     `yaml:"auth,omitempty"`
+	Streams     []*Stream `yaml:"streams"`
+	Snapshot    Snapshot  `yaml:"snapshot"`
 }
 
 type Ports struct {

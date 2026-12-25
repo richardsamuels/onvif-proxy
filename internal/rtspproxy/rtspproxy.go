@@ -1,7 +1,5 @@
-// Package rtspproxy provides a minimal TCP pass-through proxy. It listens on a
-// port and forwards every accepted connection bidirectionally to a fixed
-// upstream target ("host:port"), which is how ONVIF clients reach the real
-// camera RTSP stream through the advertised proxy port.
+// Package rtspproxy forwards RTSP connections to cameras and optionally
+// splits oversized H.264 RTP packets on interleaved TCP streams.
 package rtspproxy
 
 import (
@@ -30,13 +28,13 @@ func Run(ctx context.Context, listenPort int, target string) error {
 	if err != nil {
 		return err
 	}
-	return Serve(ctx, ln, target)
+	return Serve(ctx, ln, target, false)
 }
 
 // Serve forwards connections accepted from an already-bound listener. It lets
 // callers reserve and validate a port before switching configuration. Serve
 // owns ln and closes it when ctx is cancelled.
-func Serve(ctx context.Context, ln net.Listener, target string) error {
+func Serve(ctx context.Context, ln net.Listener, target string, repacketize bool) error {
 	serveCtx, cancelServe := context.WithCancel(ctx)
 	defer cancelServe()
 
@@ -165,7 +163,11 @@ func Serve(ctx context.Context, ln net.Listener, target string) error {
 			}()
 			go func() {
 				defer pipeWg.Done()
-				io.Copy(clientPipe, upstreamPipe)
+				if repacketize {
+					relayRTSP(clientPipe, upstreamPipe)
+				} else {
+					io.Copy(clientPipe, upstreamPipe)
+				}
 				closeBoth()
 			}()
 			pipeWg.Wait()

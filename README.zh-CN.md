@@ -16,7 +16,7 @@
 - **快照支持** —— `GetSnapshotUri` 开箱即用:真实摄像头自带 HTTP 快照接口则直接透传,没有则由内置 ffmpeg 从 RTSP 流抓取 JPEG 帧(带短 TTL 缓存)。补上了上游项目缺失的能力。
 - **WS-Discovery** —— UDP 3702 组播发现,Hello / Bye / ProbeMatches 齐全,客户端可自动发现虚拟设备。
 - **TVT / ENS NVR 移动侦测事件** —— 可选的内置报警服务器接收 NVR 推送的 XML `SendAlarmStatus`(NVR 无法推送时也可每秒轮询其 `GetAlarmStatus`),把 `motionAlarm id=N` 转为第 N 台虚拟设备上的 ONVIF PullPoint 移动事件(`tns1:RuleEngine/CellMotionDetector/Motion`、`tns1:VideoSource/MotionAlarm`),见 [docs/08-alarm-server.zh-CN.md](docs/08-alarm-server.zh-CN.md)。
-- **零转码 RTSP 代理** —— 每设备一个 TCP 透传代理,字节原样转发到真实摄像头;不解码不转码,无 CPU 开销。ffmpeg 仅用于快照与 UI 预览。
+- **零转码 RTSP 代理** —— 默认使用 TCP 透传。可为每台摄像头启用 [`repacketize`](docs/03-config.zh-CN.md)，对 TCP 上的 H.264 RTP 大包重新分包，无需解码。ffmpeg 仅用于快照与 UI 预览。
 - **Web UI** —— 除 YAML 配置文件外,内嵌小型 Web 后端:在线编辑配置、RTSP 连通性探测(原生 RTSP 客户端,支持 Digest/Basic 认证与 SDP 解析)、抓取快照、MJPEG 实时预览、对虚拟设备本身做 ONVIF 自检。
 - **事务式热重载** —— 配置变更会先完成校验和 listener 预留再提交;绑定或落盘失败会恢复旧运行态,旧配置文件保持不变。
 - **Docker 优先部署** —— 多阶段构建,镜像内置 ffmpeg;提供 macvlan compose 示例,每台虚拟设备可在局域网拿到独立 IP/MAC。
@@ -126,7 +126,7 @@ devices:
 
 关键行为:
 
-- RTSP 代理是纯 TCP 透传,**RTSP 认证端到端**:`GetStreamUri` 返回的地址不含凭证,ONVIF 客户端必须用**真实摄像头的 RTSP 账密**向摄像头本身认证;
+- **RTSP 认证端到端**:`GetStreamUri` 返回的地址不含凭证,ONVIF 客户端必须用**真实摄像头的 RTSP 账密**向摄像头本身认证;
 - 配置里 URL 带的 `user:pass@` 只供 onvif-proxy 自己使用(快照、预览、探测),不会下发给 ONVIF 客户端;
 - 配置 `devices[].auth` 后,SOAP 使用 WSSE,快照 URL 使用同一组账号密码的 HTTP Basic。Basic 不加密传输,请使用可信局域网或 TLS 终止;
 - 不配 `devices[].auth` = ONVIF 与快照接口全放行(仅推荐可信内网)。

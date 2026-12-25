@@ -131,6 +131,7 @@ Channel mapping: `motionAlarm id="N"` drives `devices[N-1]`, so device order in 
 |------|:---:|------|
 | `name` | ✅ | Non-empty; URL-encoded when entering the scope |
 | `uuid` / `mac` / `serial` | — | Generated and **written back to the file** if empty; uuid must be a valid UUID, mac must be a 6-byte MAC-48 address |
+| `repacketize` | `false` | Split oversized H.264 RTP packets without transcoding. Applies to all streams on this camera using RTSP/TCP with a unique payload type and `packetization-mode=1`. The 1,200-byte limit includes the RTP header. UDP, audio, other codecs and RTCP pass through unchanged. |
 | `ports.soap` / `ports.rtsp` | ✅ | 1-65535; **no conflicts across all devices plus the web port** (validation failure rejects load/save) |
 | `streams[]` | ✅ | At least 1 entry; each → one ONVIF Profile. `name` must be unique within the device (lowercase letters/digits/underscore, used in tokens: `profile_<name>` / `vec_<name>`); the first entry is the primary stream |
 | `streams[].rtsp` | ✅ | Must use the `rtsp://` scheme; may include userinfo; host and path are parsed for use as the proxy target and StreamUri path |

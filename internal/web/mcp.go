@@ -221,19 +221,7 @@ func (s *Server) mcpUpdateDevice(_ context.Context, _ *mcp.CallToolRequest, in u
 	}
 
 	orig := cfg.Devices[idx]
-	dev := buildDevice(in.Device)
-	dev.UUID = orig.UUID
-	dev.MAC = orig.MAC
-	dev.Serial = orig.Serial
-	dev.Info = orig.Info
-	preserveRTSPCredentials(dev, orig)
-	// Same "blank password = unchanged" rule as handleEditDevice: the device DTO
-	// never exposes the ONVIF password, so a kept username with an empty password
-	// means "leave it alone", not "clear it".
-	if dev.Auth == nil && in.Device.Auth != nil && in.Device.Auth.Username != "" &&
-		in.Device.Auth.Password == "" && orig.Auth != nil {
-		dev.Auth = &config.Auth{Username: in.Device.Auth.Username, Password: orig.Auth.Password}
-	}
+	dev := editDevice(in.Device, orig)
 	cfg.Devices[idx] = dev
 
 	if err := s.applyParsedConfig(cfg); err != nil {

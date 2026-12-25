@@ -253,7 +253,7 @@ func (m *manager) prepareGeneration(parent context.Context, cfg *config.Config, 
 				state: state,
 				ln:    rtspLn,
 				run: func(ctx context.Context) error {
-					return rtspproxy.Serve(ctx, rtspLn, b.Target)
+					return rtspproxy.Serve(ctx, rtspLn, b.Target, dev.Repacketize)
 				},
 			})
 		}

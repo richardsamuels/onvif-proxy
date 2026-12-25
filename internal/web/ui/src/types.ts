@@ -19,6 +19,7 @@ export interface DeviceView {
   uuid: string;
   soap_port: number;
   rtsp_port: number;
+  repacketize: boolean;
   running: boolean;
   error?: string;
   auth_user: string;
@@ -74,6 +75,7 @@ export interface DeviceSpec {
   name: string;
   soap_port: number;
   rtsp_port: number;
+  repacketize: boolean;
   auth?: { username: string; password: string };
   streams: Array<{
     name: string;

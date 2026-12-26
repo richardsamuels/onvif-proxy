@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"testing"
 
+	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/pion/rtp"
 )
 
@@ -70,10 +71,32 @@ func TestSessionVideoNegotiation(t *testing.T) {
 	const sdp = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=Test\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n"
 	const mode = "a=fmtp:96 packetization-mode=1\r\n"
 	const audio = "m=audio 0 RTP/AVP 96\r\na=rtpmap:96 opus/48000/2\r\n"
-	if sessionVideo([]byte(sdp+mode)) == nil {
-		t.Fatal("missing negotiated video")
+	for _, params := range []string{mode, "", "a=fmtp:96 profile-level-id=42001f;packetization-mode=0\r\n"} {
+		res := &base.Response{Body: []byte(sdp + params)}
+		if v := sessionVideo(res); v == nil || v.PacketizationMode != 1 || bytes.Count(res.Body, []byte("packetization-mode=1")) != 1 || bytes.Contains(res.Body, []byte("packetization-mode=0")) {
+			t.Fatalf("unexpected SDP %s", res.Body)
+		}
+		if params != "" && params != mode && !bytes.Contains(res.Body, []byte("profile-level-id=42001f")) {
+			t.Fatal("lost profile")
+		}
 	}
-	if sessionVideo([]byte(sdp)) != nil || sessionVideo([]byte(sdp+mode+audio)) != nil {
-		t.Fatal("unexpected remux for unsupported or ambiguous format")
+	for _, body := range []string{sdp + mode + audio, sdp + "a=fmtp:96 packetization-mode=2\r\n"} {
+		if sessionVideo(&base.Response{Body: []byte(body)}) != nil {
+			t.Fatal("unexpected remux for unsupported or ambiguous format")
+		}
+	}
+}
+
+func TestInterleavedVideoRTP(t *testing.T) {
+	var packet [12]byte
+	packet[0] = 0x80
+	for _, kind := range []byte{96, 224, 97, 200, 201} {
+		packet[1] = kind
+		if isVideoRTP(packet[:], 96) != (kind == 96 || kind == 224) {
+			t.Errorf("unexpected video match for byte %d", kind)
+		}
+	}
+	if isVideoRTP(packet[:2], 96) || isVideoRTP(packet[:], 73) {
+		t.Fatal("short frame or RTCP matched video")
 	}
 }

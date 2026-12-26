@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -101,6 +103,11 @@ var cameraSEI = []byte{6, 229, 1, 42, 0x80}
 
 func startCamera(t *testing.T, method auth.Method) (*testCamera, string, []byte) {
 	t.Helper()
+	return startCameraWithMode(t, method, 1)
+}
+
+func startCameraWithMode(t *testing.T, method auth.Method, advertisedMode int) (*testCamera, string, []byte) {
+	t.Helper()
 	raw, err := exec.CommandContext(t.Context(), "ffmpeg", "-loglevel", "error",
 		"-f", "lavfi", "-i", "testsrc2=size=320x240:rate=10", "-frames:v", "1",
 		"-c:v", "libx264", "-threads", "1", "-f", "h264", "-").Output()
@@ -111,7 +118,7 @@ func startCamera(t *testing.T, method auth.Method) (*testCamera, string, []byte)
 	if err := frame.Unmarshal(raw); err != nil {
 		t.Fatal(err)
 	}
-	video := &format.H264{PayloadTyp: 96, PacketizationMode: 1}
+	video := &format.H264{PayloadTyp: 96, PacketizationMode: advertisedMode}
 	var idr []byte
 	for _, nalu := range frame {
 		switch nalu[0] & 31 {
@@ -143,7 +150,8 @@ func startCamera(t *testing.T, method auth.Method) (*testCamera, string, []byte)
 		t.Fatal(err)
 	}
 	t.Cleanup(camera.stream.Close)
-	enc, err := video.CreateEncoder()
+	// Some cameras fragment large frames even when their SDP omits the mode.
+	enc, err := (&format.H264{PayloadTyp: video.PayloadTyp, PacketizationMode: 1}).CreateEncoder()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,4 +327,74 @@ func TestFFmpegUpstreamFailure(t *testing.T) {
 		}
 		t.Log(err)
 	}
+}
+
+func TestStripSEIWithMissingPacketizationMode(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("requires ffmpeg")
+	}
+	camera, upstream, idr := startCameraWithMode(t, auth.MethodBasic, 0)
+	const path = "/chID=12&streamType=main&linkType=tcp"
+	addr := startProxyBinary(t, upstream+path)
+	client, desc := describe(t, viewerURL(addr+path), base.StatusOK)
+	if desc.Medias[0].Formats[0].(*format.H264).PacketizationMode != 1 {
+		t.Error("reader SDP does not allow fragmented FFmpeg output")
+	}
+	checkPlayback(t, camera, client, desc, idr, true, true)
+}
+
+// Exercise YAML loading and listener selection with the same binary we ship.
+func startProxyBinary(t *testing.T, source string) string {
+	t.Helper()
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "onvif-proxy")
+	if output, err := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "../../cmd/onvif-proxy").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v: %s", err, output)
+	}
+	var ports [2]int
+	var listeners [2]net.Listener
+	for i := range listeners {
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		listeners[i] = ln
+		ports[i] = ln.Addr().(*net.TCPAddr).Port
+	}
+	cfg := filepath.Join(dir, "config.yaml")
+	data := fmt.Sprintf(`server: {discovery: false, advertise_ip: "127.0.0.1"}
+web: {enabled: false}
+devices:
+  - name: test
+    strip_sei: true
+    repacketize: true
+    ports: {soap: %d, rtsp: %d}
+    streams:
+      - {name: main, rtsp: "%s", codec: h264, width: 320, height: 240, framerate: 10, bitrate: 1024}
+`, ports[0], ports[1], source)
+	if err := os.WriteFile(cfg, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	addr := listeners[1].Addr().String()
+	for _, ln := range listeners {
+		ln.Close()
+	}
+	cmd := exec.Command(binary, "-config", cfg)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	for until := time.Now().Add(5 * time.Second); time.Now().Before(until); {
+		c, err := net.DialTimeout("tcp4", addr, 100*time.Millisecond)
+		if err == nil {
+			c.Close()
+			return "rtsp://" + addr
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("proxy did not start")
+	return ""
 }

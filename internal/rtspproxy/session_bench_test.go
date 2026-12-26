@@ -2,6 +2,7 @@ package rtspproxy
 
 import (
 	"bytes"
+	"encoding/base64"
 	"testing"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
@@ -98,5 +99,26 @@ func TestInterleavedVideoRTP(t *testing.T) {
 	}
 	if isVideoRTP(packet[:2], 96) || isVideoRTP(packet[:], 73) {
 		t.Fatal("short frame or RTCP matched video")
+	}
+}
+
+func TestCameraPayloadNumberMismatch(t *testing.T) {
+	const video = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=Test\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n"
+	const sps = "Z2QAMq2EAQwgCGEAQwgCGEAQwgCEO1AUAHnI"
+	const pps = "aO48sA=="
+	const params = " profile-level-id=676400; sprop-parameter-sets=" + sps + "," + pps + "; packetization-mode=1\r\n"
+	const audio = "m=audio 0 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"
+	res := &base.Response{Body: []byte(video + "a=fmtp:60" + params + audio)}
+	h := sessionVideo(res)
+	if h == nil || h.PayloadTyp != 96 || h.PacketizationMode != 1 || base64.StdEncoding.EncodeToString(h.SPS) != sps || base64.StdEncoding.EncodeToString(h.PPS) != pps {
+		t.Fatalf("FFmpeg input lost camera parameters: %+v", h)
+	}
+	if string(res.Body) != video+"a=fmtp:96"+params+audio {
+		t.Fatalf("unexpected reader SDP: %s", res.Body)
+	}
+	res.Body = []byte(video + "a=fmtp:60" + params + "a=fmtp:96 packetization-mode=1\r\n")
+	original := string(res.Body)
+	if v := sessionVideo(res); v == nil || len(v.SPS) != 0 || string(res.Body) != original {
+		t.Fatal("overrode existing payload parameters")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"io"
 	"log"
@@ -285,6 +286,9 @@ func sessionVideo(res *base.Response) *format.H264 {
 	if video == nil || counts[video.PayloadTyp] != 1 {
 		return nil
 	}
+	if repairProfileLevelID(media, video) {
+		repaired = true
+	}
 	if video.PacketizationMode == 1 && !repaired {
 		return video
 	}
@@ -298,6 +302,31 @@ func sessionVideo(res *base.Response) *format.H264 {
 	res.Body = body
 	video.PacketizationMode = 1
 	return video
+}
+
+// RFC 6184 takes profile-level-id from the three bytes after the SPS NAL
+// header. Only correct the known off-by-one value, preserving other profiles.
+func repairProfileLevelID(media *sdp.MediaDescription, video *format.H264) bool {
+	sps := video.SPS
+	if len(sps) < 4 || sps[0]&0x1f != 7 {
+		return false
+	}
+	prefix := strconv.Itoa(int(video.PayloadTyp)) + " "
+	for i, attr := range media.Attributes {
+		if attr.Key != "fmtp" || !strings.HasPrefix(attr.Value, prefix) {
+			continue
+		}
+		params := strings.Split(strings.TrimPrefix(attr.Value, prefix), ";")
+		for j, param := range params {
+			key, value, ok := strings.Cut(param, "=")
+			if ok && strings.EqualFold(strings.TrimSpace(key), "profile-level-id") && strings.EqualFold(strings.TrimSpace(value), hex.EncodeToString(sps[:3])) {
+				params[j] = key + "=" + hex.EncodeToString(sps[1:4])
+				media.Attributes[i].Value = prefix + strings.Join(params, ";")
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func advertiseFragmentation(media *sdp.MediaDescription, pt uint8) {

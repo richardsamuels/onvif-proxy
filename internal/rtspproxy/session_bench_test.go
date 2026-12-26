@@ -3,6 +3,7 @@ package rtspproxy
 import (
 	"bytes"
 	"encoding/base64"
+	"strings"
 	"testing"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
@@ -113,12 +114,32 @@ func TestCameraPayloadNumberMismatch(t *testing.T) {
 	if h == nil || h.PayloadTyp != 96 || h.PacketizationMode != 1 || base64.StdEncoding.EncodeToString(h.SPS) != sps || base64.StdEncoding.EncodeToString(h.PPS) != pps {
 		t.Fatalf("FFmpeg input lost camera parameters: %+v", h)
 	}
-	if string(res.Body) != video+"a=fmtp:96"+params+audio {
+	if string(res.Body) != video+"a=fmtp:96"+strings.Replace(params, "676400", "640032", 1)+audio {
 		t.Fatalf("unexpected reader SDP: %s", res.Body)
 	}
 	res.Body = []byte(video + "a=fmtp:60" + params + "a=fmtp:96 packetization-mode=1\r\n")
 	original := string(res.Body)
 	if v := sessionVideo(res); v == nil || len(v.SPS) != 0 || string(res.Body) != original {
 		t.Fatal("overrode existing payload parameters")
+	}
+}
+
+func TestCameraProfileLevelID(t *testing.T) {
+	const video = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=Test\r\nt=0 0\r\nm=video 0 RTP/AVP 97\r\na=rtpmap:97 H264/90000\r\n"
+	const sub = "Z2QAHq2EAQwgCGEAQwgCGEAQwgCEO3BYHsg="
+	for _, tc := range []struct{ name, sps, advertised, want string }{
+		{"substream", sub, "676400", "64001e"},
+		{"correct", sub, "64001E", "64001E"},
+		{"unrelated value", sub, "42e01f", "42e01f"},
+		{"short SPS", "Z2QA", "676400", "676400"},
+		{"PPS in SPS field", "aO48sA==", "68ee3c", "68ee3c"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := video + "a=fmtp:97 packetization-mode=1; profile-level-id=" + tc.advertised + "; sprop-parameter-sets=" + tc.sps + ",aO48sA==\r\n"
+			res := &base.Response{Body: []byte(body)}
+			if sessionVideo(res) == nil || string(res.Body) != strings.Replace(body, tc.advertised, tc.want, 1) {
+				t.Fatalf("unexpected SDP: %s", res.Body)
+			}
+		})
 	}
 }

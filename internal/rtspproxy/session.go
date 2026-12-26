@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/bluenviron/gortsplib/v5/pkg/headers"
+	"github.com/bluenviron/gortsplib/v5/pkg/sdpunmarshaler"
 	"github.com/pion/rtp"
 	"github.com/pion/sdp/v3"
 )
@@ -46,6 +48,16 @@ func (h *readerServer) forwardRequests(client, camera net.Conn, send func([]byte
 			case base.Setup:
 				if !described {
 					return
+				}
+				// UDP would send media directly from the camera to the reader.
+				var transport headers.Transport
+				if h.stripSEI && (transport.Unmarshal(v.Header["Transport"]) != nil || transport.Protocol != headers.TransportProtocolTCP) {
+					res := base.Response{StatusCode: base.StatusUnsupportedTransport, Header: base.Header{"CSeq": v.Header["CSeq"]}}
+					data, _ := res.Marshal()
+					if send(data) != nil {
+						return
+					}
+					continue
 				}
 			case base.Announce, base.Record:
 				return
@@ -135,7 +147,6 @@ func (h *readerServer) relaySession(ctx context.Context, client, camera net.Conn
 	reader := bufio.NewReader(camera)
 	input := conn.NewConn(reader, nil)
 	var video *format.H264
-	var channels [256]bool
 	var feed net.Conn
 
 	var channel int
@@ -151,13 +162,15 @@ func (h *readerServer) relaySession(ctx context.Context, client, camera net.Conn
 			}
 			if v, ok := msg.(*base.Response); ok && v.StatusCode == base.StatusOK {
 				if ct := v.Header["Content-Type"]; len(ct) > 0 && strings.HasPrefix(strings.ToLower(ct[0]), "application/sdp") {
-					video = sessionVideo(v.Body)
-				}
-				var tr headers.Transport
-				if tr.Unmarshal(v.Header["Transport"]) == nil && tr.InterleavedIDs != nil {
-					id := tr.InterleavedIDs[0]
-					if id >= 0 && id < len(channels) {
-						channels[id] = true
+					video = sessionVideo(v)
+					if video == nil {
+						log.Printf("RTSP %s: cannot identify a unique supported H.264 payload in camera SDP (strip_sei=%t)", client.LocalAddr(), h.stripSEI)
+						if h.stripSEI {
+							res := base.Response{StatusCode: base.StatusBadGateway, Header: base.Header{"CSeq": v.Header["CSeq"]}}
+							data, _ := res.Marshal()
+							send(data)
+							return
+						}
 					}
 				}
 			}
@@ -175,13 +188,20 @@ func (h *readerServer) relaySession(ctx context.Context, client, camera net.Conn
 			return
 		}
 		payload := wire[4:]
-		if video != nil && channels[wire[1]] && len(payload) >= 12 && payload[1]&127 == video.PayloadTyp {
+		if h.stripSEI && video == nil {
+			log.Printf("RTSP %s: refusing unfiltered media without video SDP", client.LocalAddr())
+			return
+		}
+		// The SDP guarantees a unique video payload type. Read the actual
+		// channel from the frame, independent of vendor Transport parameters.
+		if video != nil && isVideoRTP(payload, video.PayloadTyp) {
 			if feed == nil {
 				var first rtp.Packet
 				if first.Unmarshal(payload) != nil {
 					return
 				}
 				channel = int(wire[1])
+				log.Printf("RTSP %s: starting FFmpeg for H.264 channel %d (strip_sei=%t)", client.LocalAddr(), channel, h.stripSEI)
 				job := &remux{token: "/" + rand.Text(), ready: make(chan struct{})}
 				job.forward = relayOutput(buffers, &first, channel, send, closeBoth)
 				feed, err = startFeed(ctx, &wg, h, job, video, closeBoth)
@@ -190,14 +210,16 @@ func (h *readerServer) relaySession(ctx context.Context, client, camera net.Conn
 				}
 				defer feed.Close()
 			}
-			if int(wire[1]) == channel {
-				wire[1] = 0
-				feed.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				if _, err := feed.Write(wire); err != nil {
-					return
-				}
-				continue
+			if int(wire[1]) != channel {
+				log.Printf("RTSP %s: video changed channels during playback", client.LocalAddr())
+				return
 			}
+			wire[1] = 0
+			feed.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if _, err := feed.Write(wire); err != nil {
+				return
+			}
+			continue
 		}
 		if send(wire) != nil {
 			return
@@ -205,23 +227,103 @@ func (h *readerServer) relaySession(ctx context.Context, client, camera net.Conn
 	}
 }
 
-// Preserve the original frames if the SDP does not permit fragmentation
-// or a second track could be mistaken for the video track.
-func sessionVideo(body []byte) *format.H264 {
-	var sd sdp.SessionDescription
-	var desc description.Session
-	var video *format.H264
-	if sd.Unmarshal(body) != nil || desc.Unmarshal2(&sd) != nil || desc.FindFormat(&video) == nil || video.PacketizationMode != 1 {
-		return nil
+// RTCP shares the interleaved connection. Its packet types occupy 192–223.
+func isVideoRTP(payload []byte, pt byte) bool {
+	return len(payload) >= 12 && payload[0]>>6 == 2 && (payload[1] < 192 || payload[1] > 223) && payload[1]&127 == pt
+}
+
+// Some cameras write payload 96 as 60 (hex) only in fmtp. Repair it
+// before parsing so both FFmpeg and the reader get the same SPS and PPS.
+func repairCameraFMTP(m *sdp.MediaDescription) bool {
+	if len(m.MediaName.Formats) != 1 || m.MediaName.Formats[0] != "96" {
+		return false
 	}
-	for _, m := range desc.Medias {
-		for _, f := range m.Formats {
-			if f != video && f.PayloadType() == video.PayloadType() {
-				return nil
+	var attr *sdp.Attribute
+	for i := range m.Attributes {
+		if m.Attributes[i].Key == "fmtp" {
+			if attr != nil {
+				return false
 			}
+			attr = &m.Attributes[i]
 		}
 	}
+	if attr == nil || !strings.HasPrefix(attr.Value, "60 ") {
+		return false
+	}
+	attr.Value = "96" + attr.Value[2:]
+	return true
+}
+
+// Only the video payload must be understood. Cameras may also advertise
+// proprietary tracks that the reader can handle without our help.
+func sessionVideo(res *base.Response) *format.H264 {
+	sd, err := sdpunmarshaler.Unmarshal(res.Body)
+	if err != nil {
+		return nil
+	}
+	var video *format.H264
+	var media *sdp.MediaDescription
+	var counts [256]int
+	var repaired bool
+	for _, m := range sd.MediaDescriptions {
+		for _, pt := range m.MediaName.Formats {
+			if id, err := strconv.ParseUint(pt, 10, 8); err == nil {
+				counts[id]++
+			}
+			if m.MediaName.Media != "video" {
+				continue
+			}
+			repaired = repairCameraFMTP(m)
+			f, err := format.Unmarshal(m, pt)
+			h, ok := f.(*format.H264)
+			if err != nil || !ok || video != nil || h.PacketizationMode > 1 {
+				return nil
+			}
+			video, media = h, m
+		}
+	}
+	if video == nil || counts[video.PayloadTyp] != 1 {
+		return nil
+	}
+	if video.PacketizationMode == 1 && !repaired {
+		return video
+	}
+	if video.PacketizationMode == 0 {
+		advertiseFragmentation(media, video.PayloadTyp)
+	}
+	body, err := sd.Marshal()
+	if err != nil {
+		return nil
+	}
+	res.Body = body
+	video.PacketizationMode = 1
 	return video
+}
+
+func advertiseFragmentation(media *sdp.MediaDescription, pt uint8) {
+	// FFmpeg can fragment large NAL units. Advertise mode 1 to the reader
+	// even when the source advertises single NAL units or omits the mode.
+	prefix := strconv.Itoa(int(pt)) + " "
+	found := false
+	for i, attr := range media.Attributes {
+		if attr.Key != "fmtp" || !strings.HasPrefix(attr.Value, prefix) {
+			continue
+		}
+		params := strings.Split(strings.TrimPrefix(attr.Value, prefix), ";")
+		var kept []string
+		for _, param := range params {
+			key, _, _ := strings.Cut(param, "=")
+			if strings.TrimSpace(param) != "" && !strings.EqualFold(strings.TrimSpace(key), "packetization-mode") {
+				kept = append(kept, param)
+			}
+		}
+		media.Attributes[i].Value = prefix + strings.Join(append(kept, "packetization-mode=1"), ";")
+		found = true
+		break
+	}
+	if !found {
+		media.WithValueAttribute("fmtp", prefix+"packetization-mode=1")
+	}
 }
 
 // The reader already negotiated the camera's payload type, SSRC and RTP

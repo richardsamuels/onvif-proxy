@@ -2,8 +2,10 @@ package rtspproxy
 
 import (
 	"bytes"
+	"encoding/base64"
 	"testing"
 
+	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/pion/rtp"
 )
 
@@ -70,10 +72,53 @@ func TestSessionVideoNegotiation(t *testing.T) {
 	const sdp = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=Test\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n"
 	const mode = "a=fmtp:96 packetization-mode=1\r\n"
 	const audio = "m=audio 0 RTP/AVP 96\r\na=rtpmap:96 opus/48000/2\r\n"
-	if sessionVideo([]byte(sdp+mode)) == nil {
-		t.Fatal("missing negotiated video")
+	for _, params := range []string{mode, "", "a=fmtp:96 profile-level-id=42001f;packetization-mode=0\r\n"} {
+		res := &base.Response{Body: []byte(sdp + params)}
+		if v := sessionVideo(res); v == nil || v.PacketizationMode != 1 || bytes.Count(res.Body, []byte("packetization-mode=1")) != 1 || bytes.Contains(res.Body, []byte("packetization-mode=0")) {
+			t.Fatalf("unexpected SDP %s", res.Body)
+		}
+		if params != "" && params != mode && !bytes.Contains(res.Body, []byte("profile-level-id=42001f")) {
+			t.Fatal("lost profile")
+		}
 	}
-	if sessionVideo([]byte(sdp)) != nil || sessionVideo([]byte(sdp+mode+audio)) != nil {
-		t.Fatal("unexpected remux for unsupported or ambiguous format")
+	for _, body := range []string{sdp + mode + audio, sdp + "a=fmtp:96 packetization-mode=2\r\n"} {
+		if sessionVideo(&base.Response{Body: []byte(body)}) != nil {
+			t.Fatal("unexpected remux for unsupported or ambiguous format")
+		}
+	}
+}
+
+func TestInterleavedVideoRTP(t *testing.T) {
+	var packet [12]byte
+	packet[0] = 0x80
+	for _, kind := range []byte{96, 224, 97, 200, 201} {
+		packet[1] = kind
+		if isVideoRTP(packet[:], 96) != (kind == 96 || kind == 224) {
+			t.Errorf("unexpected video match for byte %d", kind)
+		}
+	}
+	if isVideoRTP(packet[:2], 96) || isVideoRTP(packet[:], 73) {
+		t.Fatal("short frame or RTCP matched video")
+	}
+}
+
+func TestCameraPayloadNumberMismatch(t *testing.T) {
+	const video = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=Test\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n"
+	const sps = "Z2QAMq2EAQwgCGEAQwgCGEAQwgCEO1AUAHnI"
+	const pps = "aO48sA=="
+	const params = " profile-level-id=676400; sprop-parameter-sets=" + sps + "," + pps + "; packetization-mode=1\r\n"
+	const audio = "m=audio 0 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"
+	res := &base.Response{Body: []byte(video + "a=fmtp:60" + params + audio)}
+	h := sessionVideo(res)
+	if h == nil || h.PayloadTyp != 96 || h.PacketizationMode != 1 || base64.StdEncoding.EncodeToString(h.SPS) != sps || base64.StdEncoding.EncodeToString(h.PPS) != pps {
+		t.Fatalf("FFmpeg input lost camera parameters: %+v", h)
+	}
+	if string(res.Body) != video+"a=fmtp:96"+params+audio {
+		t.Fatalf("unexpected reader SDP: %s", res.Body)
+	}
+	res.Body = []byte(video + "a=fmtp:60" + params + "a=fmtp:96 packetization-mode=1\r\n")
+	original := string(res.Body)
+	if v := sessionVideo(res); v == nil || len(v.SPS) != 0 || string(res.Body) != original {
+		t.Fatal("overrode existing payload parameters")
 	}
 }
